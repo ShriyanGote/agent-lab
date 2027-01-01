@@ -26,6 +26,37 @@ fails, the command prints an error to stderr and exits with status 1.
 Run `t3 usage limits` locally to diagnose server or sign-in issues. Its raw
 output can contain account details.
 
+## Persistent task queue
+
+Tasks are stored locally in SQLite at `~/.agent-lab/tasks.sqlite3`. Set
+`AGENT_LAB_DB_PATH` to use another database, which is useful for isolated
+projects and tests. SQLite WAL mode and immediate write transactions protect
+updates and task claims when multiple CLI processes use the queue.
+
+```bash
+agent-lab task add "Review the latest changes" --priority 10
+agent-lab task list
+agent-lab task list --status pending --json
+agent-lab task show 3b4f...
+agent-lab task cancel 3b4f...
+agent-lab task retry 3b4f...
+agent-lab task next
+```
+
+Priority is an integer; larger values are claimed first, with creation time
+breaking ties. `task next` collects quotas, recommends the provider with the
+most weekly quota (session quota breaks ties), and atomically changes the
+selected task from `pending` to `running`. It records both the recommendation
+and assignment but does not start an agent. Add `--json` to add, list, show,
+cancel or retry; `task next --json` returns JSON too. Failed or cancelled tasks
+can be retried, which increments the retry count and clears previous result
+and error values.
+
+Each task includes a UUID, description, priority, status, recommended and
+assigned providers, UTC creation and update timestamps, retry count, result,
+and error. Supported states are `pending`, `running`, `completed`, `failed`,
+and `cancelled`.
+
 ## Architecture
 
 The framework is meant to run agents across several AI providers, using the
@@ -34,7 +65,7 @@ layers, each depending only on the ones below it:
 
 | Layer | Responsibility | Status |
 | --- | --- | --- |
-| Orchestration | Choose a provider for each task and run agents | Planned |
+| Orchestration | Persistent queue and quota-based provider recommendation | Queue implemented; agent execution planned |
 | Providers | Read subscription quotas via T3 Code | Quotas implemented |
 | Models (`agent_lab.models`) | Validated data types shared by every layer | Implemented |
 
