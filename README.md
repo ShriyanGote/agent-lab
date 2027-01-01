@@ -133,12 +133,67 @@ assigned providers, UTC creation and update timestamps, retry count, result,
 and error. Supported states are `pending`, `running`, `completed`, `failed`,
 and `cancelled`.
 
+## Supervised execution on macOS and Linux
+
+Start with a new, non-sensitive task. Commands below use an isolated queue.
+Keep the same terminal open and replace TASK_ID with the full ID printed by add.
+
+```bash
+export AGENT_LAB_DB_PATH="$(mktemp -d)/smoke.sqlite3"
+uv run agent-lab task add "Explain cache eviction in three sentences"
+uv run agent-lab execute TASK_ID --timeout 120
+uv run agent-lab task show TASK_ID
+unset AGENT_LAB_DB_PATH
+```
+
+Read the task and provider before typing RUN. The provider receives the task
+description and can consume subscription quota. No fallback to an API key
+is configured. Do not put secrets in descriptions. Results (up to 64,000
+characters) are local plaintext visible to clients with queue access. Treat
+agent output as untrusted. Use a trusted host, CLI installation and MCP client.
+
+For T3, restart the agent session and ask it to call `execute_task` with a
+specific pending task ID. The MCP client must support interactive form
+elicitation and show it to a human. A missing or declined response blocks the
+launch. There is no model-supplied approval parameter. If forms are unavailable,
+use the interactive CLI on the same host and database. Keep the host awake.
+The provider runs in a child process, not a new T3 thread. Use `get_task` for
+results. Client disconnects may leave an approved worker running.
+
+- One launch per approval, expiring after two minutes. The provider is selected
+  again after approval. Changed routing or a changed task requires fresh approval.
+  Use `preview_next_task` for discovery. Do not use `task next` before execution.
+  That legacy command claims a task for manual work and never launches an agent.
+- Dispatch checks supported CLI flags, subscription login and both quota windows.
+  Codex uses its local app-server account and rate-limit RPCs for a fresh reading.
+  Claude uses a matching claude.ai login and T3 account. T3 only exposes cached
+  limits, so we poll again after one second for a newer reading and skip Claude
+  if still stale. Refresh usage in T3 if necessary. Dispatch rejects readings
+  ten minutes old, future checks, expired resets, unknown or depleted windows.
+  A full unused session can omit its reset. Antigravity remains preview-only.
+  Advisory rankings can therefore differ from execution. Probes cannot guarantee
+  successful inference. Unsupported CLI versions are skipped.
+- This version produces advisory text in a temporary directory. Claude uses
+  restricted print mode with built-in and MCP tools denied. Codex uses ephemeral
+  read-only exec with shell disabled and user config ignored. No project is
+  mounted for edits. These controls are not an OS isolation boundary. Use only
+  trusted local configurations. Approvals authorize the prompt, not deployments,
+  purchases, repository changes or external actions.
+- SQLite atomically claims the reviewed task version per ID. Different IDs
+  represent distinct jobs even with identical descriptions. There is no automatic
+  retry. Failed or cancelled tasks allow two explicit retries, each requiring
+  new approval. Timeout covers the provider run (1–300 seconds, default 120),
+  separate from bounded probes and approval. Cancellation or timeout kills
+  the local process group. Remote processing may already have consumed quota.
+  A hard host crash can leave an active_runs marker. Never blindly requeue it.
+  Verify the worker stopped and inspect the outcome before manual recovery.
+
 ## Local MCP server
 
 The project includes a local MCP server built with the official Python MCP SDK
 and FastMCP. It uses stdio, reads quotas through the existing T3 collector,
 uses the existing recommendation engine and works with the existing SQLite
-queue. It does not execute agents or open an HTTP listener.
+queue. It uses no HTTP listener.
 
 Install project dependencies, then start it directly with:
 
@@ -148,7 +203,7 @@ uv run agent-lab mcp
 ```
 
 The MCP server provides `get_usage`, `recommend_agent`, `create_task`,
-`list_tasks`, `get_task`, `cancel_task`, `retry_task`, and `preview_next_task`.
+`list_tasks`, `get_task`, `cancel_task`, `retry_task`, `preview_next_task`, and `execute_task`.
 The preview tool ranks the highest-priority pending task without changing its
 status. Responses are structured JSON. Quota responses contain provider names,
 plans, percentages and reset/check times; account email addresses and raw T3
@@ -226,7 +281,7 @@ layers, each depending only on the ones below it:
 
 | Layer | Responsibility | Status |
 | --- | --- | --- |
-| Orchestration | Persistent queue and task assignment | Queue implemented; agent execution planned |
+| Orchestration | Persistent queue and task assignment | Queue and supervised text execution implemented |
 | Recommendation (`agent_lab.recommendation`) | Classify tasks and rank providers, without running anything | Implemented |
 | Providers | Read subscription quotas via T3 Code | Quotas implemented |
 | Models (`agent_lab.models`) | Validated data types shared by every layer | Implemented |
