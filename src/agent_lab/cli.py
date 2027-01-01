@@ -164,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent-lab")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("usage", parents=[common], help="Show remaining quotas")
+    commands.add_parser("mcp", help="Run the local MCP server over stdio")
     recommendation = commands.add_parser(
         "recommend", parents=[common], help="Rank providers for a task"
     )
@@ -209,6 +210,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "usage":
             _print_usage(collect_usage(args.timeout))
+            return 0
+        if args.command == "mcp":
+            from .mcp_server import run_stdio
+
+            run_stdio()
             return 0
         return _run_task(args)
     except (ConfigError, UsageError, TaskNotFoundError, ValueError) as error:

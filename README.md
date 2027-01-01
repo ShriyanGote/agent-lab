@@ -133,6 +133,91 @@ assigned providers, UTC creation and update timestamps, retry count, result,
 and error. Supported states are `pending`, `running`, `completed`, `failed`,
 and `cancelled`.
 
+## Local MCP server
+
+The project includes a local MCP server built with the official Python MCP SDK
+and FastMCP. It uses stdio, reads quotas through the existing T3 collector,
+uses the existing recommendation engine and works with the existing SQLite
+queue. It does not execute agents or open an HTTP listener.
+
+Install project dependencies, then start it directly with:
+
+```bash
+uv sync
+uv run agent-lab mcp
+```
+
+The MCP server provides `get_usage`, `recommend_agent`, `create_task`,
+`list_tasks`, `get_task`, `cancel_task`, `retry_task`, and `preview_next_task`.
+The preview tool ranks the highest-priority pending task without changing its
+status. Responses are structured JSON. Quota responses contain provider names,
+plans, percentages and reset/check times; account email addresses and raw T3
+account records are never returned.
+
+The server process needs `uv` on `PATH`, access to the repository and the `t3`
+CLI with usage access configured. It uses `~/.agent-lab/tasks.sqlite3` by
+default. If you use `AGENT_LAB_DB_PATH`, pass the same value in the MCP server's
+environment so MCP tools see the same queue as the CLI.
+
+### T3 Code
+
+Open **Settings → Tools → Add server**, choose a command server, and use
+`uv` as the command. Add these arguments, replacing the project path with its
+absolute path:
+
+```text
+run
+--project
+/absolute/path/to/agent-lab
+agent-lab
+mcp
+```
+
+T3 Code can also store this under `mcpServers` in its settings:
+
+```json
+{
+  "mcpServers": {
+    "agent-lab": {
+      "command": "uv",
+      "args": [
+        "run", "--project", "/absolute/path/to/agent-lab",
+        "agent-lab", "mcp"
+      ]
+    }
+  }
+}
+```
+
+### Claude Code
+
+Register it for all projects with the Claude Code CLI:
+
+```bash
+claude mcp add --scope user agent-lab -- \
+  uv run --project /absolute/path/to/agent-lab agent-lab mcp
+claude mcp list
+```
+
+Use `/mcp` inside Claude Code to check the connection.
+
+### Codex
+
+Add this entry to `~/.codex/config.toml`, replacing the project path:
+
+```toml
+[mcp_servers.agent-lab]
+command = "uv"
+args = ["run", "--project", "/absolute/path/to/agent-lab", "agent-lab", "mcp"]
+```
+
+Use `codex mcp list` to verify it is configured. The same stdio command can
+be registered in other MCP-compatible clients.
+
+For client configuration details, see the [T3 Code MCP docs](https://t3.codes/docs/tools),
+[Claude Code MCP docs](https://code.claude.com/docs/en/mcp), and
+[Codex configuration reference](https://developers.openai.com/codex/config-reference/).
+
 ## Architecture
 
 The framework is meant to run agents across several AI providers, using the
