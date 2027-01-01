@@ -1,6 +1,7 @@
 """Command-line interface for agent-lab."""
 
 import argparse
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 from .models import ProviderQuota
 from .recommendation import ConfigError, Recommendation, load_config, recommend
 from .t3 import UsageError, collect_usage
+from .tasks import TaskNotFoundError, TaskQueue
 
 
 def _now() -> datetime:
@@ -92,20 +94,63 @@ def _print_recommendation(result: Recommendation) -> None:
             print(f"   - {item.provider} ({item.reason}): {item.explanation}")
 
 
-def _recommend(args: argparse.Namespace) -> int:
-    config = load_config(args.config)
-    result = recommend(args.task, collect_usage(args.timeout), config, _now())
-    if args.json:
-        print(result.model_dump_json(indent=2))
+def _recommend(task: str, timeout: float, config_path: Path | None) -> Recommendation:
+    config = load_config(config_path)
+    return recommend(task, collect_usage(timeout), config, _now())
+
+
+def _print_task_list(items: list[dict]) -> None:
+    if not items:
+        print("No tasks.")
+        return
+    print("ID  Priority  Status     Description")
+    for item in items:
+        print(
+            f"{item['id']}  {item['priority']:<8}  "
+            f"{item['status']:<9}  {item['description']}"
+        )
+
+
+def _run_task(args: argparse.Namespace) -> int:
+    queue = TaskQueue()
+    if args.task_command == "add":
+        result = queue.add(args.description, args.priority)
+    elif args.task_command == "list":
+        result = queue.list(args.status)
+    elif args.task_command == "show":
+        result = queue.show(args.id)
+    elif args.task_command == "cancel":
+        result = queue.cancel(args.id)
+    elif args.task_command == "retry":
+        result = queue.retry(args.id)
     else:
-        _print_recommendation(result)
-    if result.recommended is None:
-        print("agent-lab: No provider is currently eligible.", file=sys.stderr)
-        return 1
+        config = load_config(args.config)
+        quotas = collect_usage(args.timeout)
+
+        def select_provider(description: str) -> str:
+            recommendation = recommend(description, quotas, config, _now())
+            if recommendation.recommended is None:
+                raise ValueError(
+                    "No provider is currently eligible for this task; "
+                    "it remains pending."
+                )
+            return recommendation.recommended
+
+        result = queue.next(select_provider)
+
+    if args.as_json:
+        print(json.dumps(result, indent=2))
+    elif isinstance(result, list):
+        _print_task_list(result)
+    elif result is None:
+        print("No pending tasks.")
+    else:
+        for key, value in result.items():
+            print(f"{key}: {value if value is not None else '-'}")
     return 0
 
 
-def _task(value: str) -> str:
+def _task_description(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("task description must not be blank")
     return value.strip()
@@ -119,20 +164,53 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent-lab")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("usage", parents=[common], help="Show remaining quotas")
-    command = commands.add_parser(
+    recommendation = commands.add_parser(
         "recommend", parents=[common], help="Rank providers for a task"
     )
-    command.add_argument("task", type=_task, help="Task description")
-    command.add_argument("--json", action="store_true", help="Print JSON")
-    command.add_argument(
-        "--config", type=Path, help="TOML file overriding the default settings"
+    recommendation.add_argument("task", type=_task_description, help="Task description")
+    recommendation.add_argument("--json", action="store_true", dest="as_json")
+    recommendation.add_argument("--config", type=Path)
+
+    task = commands.add_parser("task", help="Manage the persistent task queue")
+    task_commands = task.add_subparsers(dest="task_command", required=True)
+    add = task_commands.add_parser("add")
+    add.add_argument("description")
+    add.add_argument("--priority", type=int, default=0)
+    listing = task_commands.add_parser("list")
+    listing.add_argument(
+        "--status", choices=("pending", "running", "completed", "failed", "cancelled")
     )
+    for command in (
+        add,
+        listing,
+        task_commands.add_parser("show"),
+        task_commands.add_parser("cancel"),
+        task_commands.add_parser("retry"),
+    ):
+        command.add_argument("--json", action="store_true", dest="as_json")
+    for name in ("show", "cancel", "retry"):
+        task_commands.choices[name].add_argument("id")
+    next_task = task_commands.add_parser("next")
+    next_task.add_argument("--timeout", type=float, default=15)
+    next_task.add_argument("--config", type=Path)
+    next_task.add_argument("--json", action="store_true", dest="as_json")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "recommend":
-            return _recommend(args)
-        _print_usage(collect_usage(args.timeout))
-    except (ConfigError, UsageError) as error:
+            result = _recommend(args.task, args.timeout, args.config)
+            if args.as_json:
+                print(result.model_dump_json(indent=2))
+            else:
+                _print_recommendation(result)
+            if result.recommended is None:
+                print("agent-lab: No provider is currently eligible.", file=sys.stderr)
+                return 1
+            return 0
+        if args.command == "usage":
+            _print_usage(collect_usage(args.timeout))
+            return 0
+        return _run_task(args)
+    except (ConfigError, UsageError, TaskNotFoundError, ValueError) as error:
         print(f"agent-lab: {error}", file=sys.stderr)
         return 1
-    return 0

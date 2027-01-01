@@ -102,6 +102,37 @@ documentation = 90
 Tables are merged with the defaults, while lists such as keywords are replaced.
 Weights are relative and need not add up to 100.
 
+## Persistent task queue
+
+Tasks are stored locally in SQLite at `~/.agent-lab/tasks.sqlite3`. Set
+`AGENT_LAB_DB_PATH` to use another database. SQLite WAL mode and immediate
+write transactions protect updates and claims when multiple CLI processes use
+the queue.
+
+```bash
+uv run agent-lab task add "Review the latest changes" --priority 10
+uv run agent-lab task list
+uv run agent-lab task list --status pending --json
+uv run agent-lab task show 3b4f...
+uv run agent-lab task cancel 3b4f...
+uv run agent-lab task retry 3b4f...
+uv run agent-lab task next
+```
+
+Priority is an integer; larger values are claimed first, with creation time
+breaking ties. `task next` applies the intelligent recommendation engine to the
+claimed task's description and current quota data. It atomically changes the
+task from `pending` to `running` and records the recommended and assigned
+provider. It does not start an agent. Add `--json` to add, list, show, cancel
+or retry; `task next --json` returns JSON too. Failed or cancelled tasks can be
+retried, which increments the retry count and clears prior result and error
+values.
+
+Each task includes a UUID, description, priority, status, recommended and
+assigned providers, UTC creation and update timestamps, retry count, result,
+and error. Supported states are `pending`, `running`, `completed`, `failed`,
+and `cancelled`.
+
 ## Architecture
 
 The framework is meant to run agents across several AI providers, using the
@@ -110,7 +141,7 @@ layers, each depending only on the ones below it:
 
 | Layer | Responsibility | Status |
 | --- | --- | --- |
-| Orchestration | Run agents on the chosen provider | Planned |
+| Orchestration | Persistent queue and task assignment | Queue implemented; agent execution planned |
 | Recommendation (`agent_lab.recommendation`) | Classify tasks and rank providers, without running anything | Implemented |
 | Providers | Read subscription quotas via T3 Code | Quotas implemented |
 | Models (`agent_lab.models`) | Validated data types shared by every layer | Implemented |
