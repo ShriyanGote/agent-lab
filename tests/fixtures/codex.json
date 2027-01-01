@@ -1,0 +1,25 @@
+{
+  "cached": true,
+  "accounts": [
+    {
+      "driver": "codex",
+      "plan": "Plus",
+      "limits": {
+        "windows": [
+          {
+            "kind": "session",
+            "remainingPercent": 0,
+            "usedPercent": 100,
+            "resetsAt": "2030-01-01T12:00:00-05:00"
+          },
+          {
+            "kind": "weekly",
+            "remainingPercent": 42.5,
+            "usedPercent": 57.5,
+            "resetsAt": "2030-01-07T12:00:00-05:00"
+          }
+        ]
+      }
+    }
+  ]
+}

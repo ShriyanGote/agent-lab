@@ -2,9 +2,29 @@
 
 A Python-based AI agent orchestration framework.
 
-**Status:** early scaffold. The only thing implemented so far is the provider
-quota data model. There are no external API integrations, and no API keys are
-needed.
+## Subscription usage
+
+Install [uv](https://docs.astral.sh/uv/) and T3 Code with the `t3` CLI on
+your PATH. Start the local T3 server, sign in to your providers and enable
+usage access. From the repository root run
+
+```bash
+uv run agent-lab usage
+uv run agent-lab usage --timeout 30
+```
+
+The command reads cached data from `t3 usage limits` with a default timeout
+of 15 seconds. It shows remaining percentages and UTC reset times for Claude,
+Codex and Antigravity. A dash means the value was unavailable. An unused
+Claude session may have no reset time, and Antigravity may only report weekly
+usage. A missing plan appears as `Unknown`.
+
+Each account with a weekly limit gets one row. For each period, the collector
+prefers account-wide windows and shows the lowest remaining percentage among
+equally specific windows. If no supported weekly limits are available, or T3
+fails, the command prints an error to stderr and exits with status 1.
+Run `t3 usage limits` locally to diagnose server or sign-in issues. Its raw
+output can contain account details.
 
 ## Architecture
 
@@ -15,22 +35,12 @@ layers, each depending only on the ones below it:
 | Layer | Responsibility | Status |
 | --- | --- | --- |
 | Orchestration | Choose a provider for each task and run agents | Planned |
-| Providers | Fetch quota and call models, one adapter per provider | Planned |
+| Providers | Read subscription quotas via T3 Code | Quotas implemented |
 | Models (`agent_lab.models`) | Validated data types shared by every layer | Implemented |
 
-Models do no I/O. Provider adapters will translate each provider's response into
-these shared types, so orchestration code never handles provider-specific formats
-and can be tested with mock data.
-
-### Layout
-
-```text
-src/agent_lab/
-└── models/
-    └── quota.py      # ProviderQuota
-tests/
-└── test_quota.py     # Unit tests using mock data
-```
+The collector in `agent_lab.t3` translates T3 responses into shared models.
+The CLI in `agent_lab.cli` renders the table. Tests use synthetic fixtures
+and mocked subprocess calls, so T3 is only needed for live usage.
 
 ### `ProviderQuota`
 
@@ -45,7 +55,7 @@ An immutable snapshot of the usage left on one provider subscription.
 | `session_resets_at` | `datetime` | Timezone required; converted to UTC |
 | `weekly_resets_at` | `datetime` | Timezone required; converted to UTC |
 
-All fields are required and unknown fields are rejected.
+Session percentage and both reset times may be `None`. All field keys are required and unknown fields are rejected.
 
 ```python
 from datetime import UTC, datetime
