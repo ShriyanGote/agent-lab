@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+MAX_RETRIES = 2
 STATUSES = ("pending", "running", "completed", "failed", "cancelled")
 
 
@@ -65,6 +66,11 @@ class TaskQueue:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS tasks_pending_order "
                 "ON tasks(status, priority DESC, created_at, id)"
+            )
+
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS active_runs ("
+                "task_id TEXT PRIMARY KEY REFERENCES tasks(id))"
             )
 
     @staticmethod
@@ -144,8 +150,9 @@ class TaskQueue:
             cursor = connection.execute(
                 "UPDATE tasks SET status='pending', retry_count=retry_count+1, "
                 "updated_at=?, result=NULL, error=NULL, assigned_provider=NULL "
-                "WHERE id=? AND status IN ('failed','cancelled')",
-                (_now(), task_id),
+                "WHERE id=? AND status IN ('failed','cancelled') AND retry_count < ? "
+                "AND NOT EXISTS (SELECT 1 FROM active_runs WHERE task_id=tasks.id)",
+                (_now(), task_id, MAX_RETRIES),
             )
             row = connection.execute(
                 "SELECT * FROM tasks WHERE id=?", (task_id,)
@@ -154,6 +161,8 @@ class TaskQueue:
         if row is None:
             raise TaskNotFoundError(task_id)
         if cursor.rowcount == 0:
+            if row["retry_count"] >= MAX_RETRIES:
+                raise ValueError("Cannot retry: retry limit reached.")
             raise ValueError(f"Cannot retry a task with status '{row['status']}'.")
         return dict(row)
 
@@ -188,3 +197,43 @@ class TaskQueue:
             ).fetchone()
             connection.commit()
         return dict(task)
+
+    def start_run(self, task: dict, provider: str) -> None:
+        """Compare and claim the exact pending version shown for approval."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            claimed = db.execute(
+                "UPDATE tasks SET status='running',updated_at=?,recommended_provider=?,"
+                "assigned_provider=? WHERE id=? AND status='pending' AND updated_at=? "
+                "AND description=? AND retry_count=? AND retry_count<=?",
+                (
+                    _now(),
+                    provider,
+                    provider,
+                    task["id"],
+                    task["updated_at"],
+                    task["description"],
+                    task["retry_count"],
+                    MAX_RETRIES,
+                ),
+            )
+            if not claimed.rowcount:
+                raise ValueError("Task changed or already claimed. Preview again.")
+            db.execute("INSERT INTO active_runs VALUES (?)", (task["id"],))
+            db.commit()
+
+    def finish_run(self, task_id: str, result: str | None, error: str | None) -> dict:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute(
+                "DELETE FROM active_runs WHERE task_id=?", (task_id,)
+            ).rowcount:
+                raise ValueError("No active execution.")
+            db.execute(
+                "UPDATE tasks SET updated_at=?, status=?, result=?, error=? "
+                "WHERE id=? AND status='running'",
+                (_now(), "failed" if error else "completed", result, error, task_id),
+            )
+            row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            db.commit()
+            return dict(row)

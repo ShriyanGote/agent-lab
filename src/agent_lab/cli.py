@@ -196,8 +196,25 @@ def main(argv: list[str] | None = None) -> int:
     next_task.add_argument("--config", type=Path)
     next_task.add_argument("--json", action="store_true", dest="as_json")
 
+    execute = commands.add_parser("execute", help="Approve and run one pending task")
+    execute.add_argument("id")
+    execute.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args(argv)
     try:
+        if args.command == "execute":
+            from .execution import propose, run_approved
+
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise ValueError("Execution requires an interactive terminal.")
+            queue = TaskQueue()
+            proposal = propose(queue, args.id, args.timeout)
+            print(proposal.message())
+            if input("Type RUN to approve: ") != "RUN":
+                print("Declined. Task remains pending.")
+                return 1
+            task = run_approved(queue, proposal)
+            print(json.dumps(task, indent=2))
+            return 0 if task["status"] == "completed" else 1
         if args.command == "recommend":
             result = _recommend(args.task, args.timeout, args.config)
             if args.as_json:

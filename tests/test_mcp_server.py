@@ -20,6 +20,7 @@ EXPECTED_TOOLS = {
     "cancel_task",
     "retry_task",
     "preview_next_task",
+    "execute_task",
 }
 
 
