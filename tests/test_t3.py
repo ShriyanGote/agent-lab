@@ -45,6 +45,7 @@ def test_collect(run):
     assert anti.session_remaining_percent is anti.session_resets_at is None
     assert anti.weekly_remaining_percent == 65
     assert anti.weekly_resets_at is None
+    assert anti.checked_at == datetime(2030, 1, 1, 11, 55, tzinfo=UTC)
 
 
 def test_multiple_windows(run):
@@ -61,6 +62,21 @@ def test_multiple_windows(run):
     (quota,) = collect_usage()
     assert quota.weekly_remaining_percent == 60
     assert quota.subscription_plan == "Unknown"
+
+
+def test_account_without_limits_does_not_hide_others(run):
+    accounts = [{"driver": "claude", "limits": None}, {"driver": "antigravity"}]
+    run.return_value.stdout = json.dumps({"accounts": [*accounts, account("codex")]})
+    (quota,) = collect_usage()
+    assert quota.provider_name == "Codex"
+
+
+def test_missing_check_time(run):
+    item = account("codex")
+    del item["limits"]["checkedAt"]
+    run.return_value.stdout = json.dumps({"accounts": [item]})
+    (quota,) = collect_usage()
+    assert quota.checked_at is None
 
 
 @pytest.mark.parametrize("value", [-1, 101, True, None])

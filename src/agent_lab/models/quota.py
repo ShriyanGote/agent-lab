@@ -25,8 +25,9 @@ UtcDatetime = Annotated[AwareDatetime, AfterValidator(_to_utc)]
 class ProviderQuota(BaseModel):
     """Immutable snapshot of the usage left on one provider subscription.
 
-    Percentages run from 0 (exhausted) to 100 (unused). Reset timestamps must
-    include a timezone and are normalized to UTC.
+    Percentages run from 0 (exhausted) to 100 (unused). Timestamps must include
+    a timezone and are normalized to UTC. checked_at is when the provider was last
+    asked, or None if unknown.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -37,3 +38,4 @@ class ProviderQuota(BaseModel):
     weekly_remaining_percent: Percentage
     session_resets_at: UtcDatetime | None
     weekly_resets_at: UtcDatetime | None
+    checked_at: UtcDatetime | None
