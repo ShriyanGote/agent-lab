@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "A Python-based AI agent orchestration framework"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.9"]
+dependencies = [
+    "mcp>=1.0,<2.0",
+    "pydantic>=2.9",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
