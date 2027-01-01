@@ -5,6 +5,7 @@
       "driver": "claudeAgent",
       "plan": "Pro",
       "limits": {
+        "checkedAt": "2030-01-01T11:55:00Z",
         "windows": [
           {
             "kind": "session",

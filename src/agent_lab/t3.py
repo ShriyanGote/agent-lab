@@ -28,6 +28,7 @@ class _Window(BaseModel):
 
 
 class _Limits(BaseModel):
+    checked_at: UtcDatetime | None = Field(None, alias="checkedAt")
     windows: list[_Window]
 
     def select(self, kind: str) -> _Window | None:
@@ -53,6 +54,8 @@ def parse_usage(output: str) -> list[ProviderQuota]:
                 raise UsageError("Invalid T3 account driver.")
             if driver not in PROVIDERS:
                 continue
+            if account.get("limits") is None:
+                continue  # Signed in, but no usage data is available.
             limits = _Limits.model_validate(account.get("limits"))
             weekly = limits.select("weekly")
             if weekly is None:
@@ -66,6 +69,7 @@ def parse_usage(output: str) -> list[ProviderQuota]:
                     session_resets_at=session.reset if session else None,
                     weekly_remaining_percent=weekly.remaining,
                     weekly_resets_at=weekly.reset,
+                    checked_at=limits.checked_at,
                 )
             )
     except ValidationError as error:

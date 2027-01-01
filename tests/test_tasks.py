@@ -1,6 +1,6 @@
 import json
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,7 +8,7 @@ import pytest
 
 from agent_lab.cli import main
 from agent_lab.models import ProviderQuota
-from agent_lab.recommendation import recommend_provider
+from agent_lab.recommendation import load_config, recommend
 from agent_lab.tasks import TaskNotFoundError, TaskQueue
 
 
@@ -25,6 +25,7 @@ def quota(name: str, weekly: float, session: float | None) -> ProviderQuota:
         weekly_remaining_percent=weekly,
         session_resets_at=None,
         weekly_resets_at=None,
+        checked_at=datetime.now(UTC),
     )
 
 
@@ -80,14 +81,15 @@ def test_missing_task(queue):
         queue.cancel("missing")
 
 
-def test_recommendation_prefers_weekly_then_session():
-    assert (
-        recommend_provider([quota("Claude", 70, 10), quota("Codex", 70, 55)]) == "Codex"
+def test_recommendation_uses_task_suitability_and_quota():
+    result = recommend(
+        "write tests",
+        [quota("Claude", 80, 80), quota("Codex", 80, 80)],
+        load_config(),
+        datetime.now(UTC),
     )
-    assert (
-        recommend_provider([quota("Claude", 71, None), quota("Codex", 70, 100)])
-        == "Claude"
-    )
+    assert result.classification.task_type.value == "testing"
+    assert result.recommended == "Codex"
 
 
 def test_next_uses_mocked_quota_and_json_cli(tmp_path, monkeypatch, capsys):
@@ -103,8 +105,8 @@ def test_next_uses_mocked_quota_and_json_cli(tmp_path, monkeypatch, capsys):
     claimed = json.loads(capsys.readouterr().out)
     assert claimed["id"] == task["id"]
     assert claimed["status"] == "running"
-    assert claimed["recommended_provider"] == "Codex"
-    assert claimed["assigned_provider"] == "Codex"
+    assert claimed["recommended_provider"] == "Claude"
+    assert claimed["assigned_provider"] == "Claude"
     assert main(["task", "show", task["id"], "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["id"] == task["id"]
 

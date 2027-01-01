@@ -1,0 +1,99 @@
+# Default recommendation settings. Override any subset with
+# `agent-lab recommend --config my-config.toml "task"`. Tables are merged with
+# these defaults; lists are replaced.
+
+# When several task types match equally many keywords, the earliest one wins.
+# Specific activities come before generic ones.
+task_priority = [
+    "code_review",
+    "debugging",
+    "testing",
+    "documentation",
+    "research",
+    "architecture",
+    "implementation",
+]
+
+# Relative weights. They need not add up to 100, and are normalized over the
+# metrics available for each provider.
+[weights]
+suitability = 40
+session = 25
+weekly = 25
+reset = 10
+
+[freshness]
+max_age_minutes = 60
+# "warn" ranks providers with stale data and flags them. "exclude" drops them.
+stale_policy = "warn"
+
+# Window lengths used to scale the time until reset.
+[windows]
+session_hours = 5
+weekly_hours = 168
+
+# Case-insensitive whole words or phrases.
+[keywords]
+architecture = [
+    "architecture", "architect", "architectural", "design", "system design",
+    "scalability", "scalable", "trade-offs", "tradeoffs", "microservices",
+    "data model", "schema design", "blueprint",
+]
+implementation = [
+    "implement", "implementing", "implementation", "build", "create", "add",
+    "develop", "write code", "feature", "endpoint", "refactor", "integrate",
+    "migrate",
+]
+debugging = [
+    "debug", "debugging", "fix", "fixing", "bug", "bugs", "error", "errors",
+    "exception", "crash", "crashes", "crashing", "failing", "broken",
+    "regression", "traceback", "stack trace", "root cause", "memory leak",
+    "race condition",
+]
+research = [
+    "research", "investigate", "explore", "compare", "comparison", "evaluate",
+    "survey", "analyze", "analyse", "find out", "best practices",
+    "alternatives", "feasibility",
+]
+testing = [
+    "test", "tests", "testing", "unit test", "unit tests", "integration test",
+    "integration tests", "end-to-end", "e2e", "coverage", "pytest",
+    "test suite", "fixtures",
+]
+code_review = [
+    "review", "reviewing", "code review", "pull request", "pr", "diff",
+    "critique", "audit",
+]
+documentation = [
+    "document", "documentation", "docs", "readme", "docstring", "docstrings",
+    "changelog", "tutorial", "user guide", "typo",
+]
+
+# Suitability preferences from 0 (avoid) to 100 (ideal). These are subjective
+# starting points, not benchmark results. Adjust them to your experience.
+[providers.claude]
+architecture = 95
+implementation = 90
+debugging = 90
+research = 85
+testing = 85
+code_review = 95
+documentation = 95
+
+[providers.codex]
+architecture = 80
+implementation = 95
+debugging = 95
+research = 75
+testing = 95
+code_review = 90
+documentation = 75
+
+[providers.antigravity]
+architecture = 80
+implementation = 80
+debugging = 75
+research = 95
+testing = 75
+code_review = 75
+documentation = 85

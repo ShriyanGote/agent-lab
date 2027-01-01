@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import uuid
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -156,24 +157,31 @@ class TaskQueue:
             raise ValueError(f"Cannot retry a task with status '{row['status']}'.")
         return dict(row)
 
-    def next(self, recommended_provider: str) -> dict[str, Any] | None:
-        """Atomically claim the highest-priority pending task and assign a provider."""
+    def next(
+        self, recommended_provider: str | Callable[[str], str]
+    ) -> dict[str, Any] | None:
+        """Atomically claim the top task, selecting its provider inside the claim."""
         self.initialize()
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT id FROM tasks WHERE status='pending' "
+                "SELECT id, description FROM tasks WHERE status='pending' "
                 "ORDER BY priority DESC, created_at, id LIMIT 1"
             ).fetchone()
             if row is None:
                 connection.commit()
                 return None
             task_id = row["id"]
+            provider = (
+                recommended_provider(row["description"])
+                if callable(recommended_provider)
+                else recommended_provider
+            )
             now = _now()
             connection.execute(
                 "UPDATE tasks SET status='running', recommended_provider=?, "
                 "assigned_provider=?, updated_at=? WHERE id=? AND status='pending'",
-                (recommended_provider, recommended_provider, now, task_id),
+                (provider, provider, now, task_id),
             )
             task = connection.execute(
                 "SELECT * FROM tasks WHERE id=?", (task_id,)

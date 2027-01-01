@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from agent_lab.models import ProviderQuota
 
 PERCENT_FIELDS = ["session_remaining_percent", "weekly_remaining_percent"]
-RESET_FIELDS = ["session_resets_at", "weekly_resets_at"]
+TIMESTAMP_FIELDS = ["session_resets_at", "weekly_resets_at", "checked_at"]
 TEXT_FIELDS = ["provider_name", "subscription_plan"]
 
 
@@ -21,6 +21,7 @@ def quota_data() -> dict[str, Any]:
         "weekly_remaining_percent": 80,
         "session_resets_at": datetime(2030, 1, 1, 17, 0, tzinfo=UTC),
         "weekly_resets_at": datetime(2030, 1, 7, 0, 0, tzinfo=UTC),
+        "checked_at": datetime(2030, 1, 1, 12, 0, tzinfo=UTC),
     }
 
 
@@ -56,14 +57,14 @@ def test_invalid_percentage_is_rejected(quota_data, field, value, error_type):
     assert_rejected(quota_data | {field: value}, field, error_type)
 
 
-@pytest.mark.parametrize("field", RESET_FIELDS)
-def test_naive_reset_timestamp_is_rejected(quota_data, field):
+@pytest.mark.parametrize("field", TIMESTAMP_FIELDS)
+def test_naive_timestamp_is_rejected(quota_data, field):
     naive = quota_data[field].replace(tzinfo=None)
     assert_rejected(quota_data | {field: naive}, field, "timezone_aware")
 
 
-@pytest.mark.parametrize("field", RESET_FIELDS)
-def test_reset_timestamp_is_normalized_to_utc(quota_data, field):
+@pytest.mark.parametrize("field", TIMESTAMP_FIELDS)
+def test_timestamp_is_normalized_to_utc(quota_data, field):
     local = datetime(2030, 1, 1, 12, 0, tzinfo=timezone(timedelta(hours=-5)))
     value = getattr(ProviderQuota(**quota_data | {field: local}), field)
     assert value == datetime(2030, 1, 1, 17, 0, tzinfo=UTC)
