@@ -33,7 +33,7 @@ class ProviderQuota(BaseModel):
 
     provider_name: NonEmptyStr
     subscription_plan: NonEmptyStr
-    session_remaining_percent: Percentage
+    session_remaining_percent: Percentage | None
     weekly_remaining_percent: Percentage
-    session_resets_at: UtcDatetime
-    weekly_resets_at: UtcDatetime
+    session_resets_at: UtcDatetime | None
+    weekly_resets_at: UtcDatetime | None

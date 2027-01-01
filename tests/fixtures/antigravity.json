@@ -1,0 +1,18 @@
+{
+  "cached": true,
+  "accounts": [
+    {
+      "driver": "antigravity",
+      "plan": "Pro",
+      "limits": {
+        "windows": [
+          {
+            "kind": "weekly",
+            "remainingPercent": 65,
+            "usedPercent": 35
+          }
+        ]
+      }
+    }
+  ]
+}

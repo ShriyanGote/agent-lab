@@ -1,0 +1,24 @@
+{
+  "cached": true,
+  "accounts": [
+    {
+      "driver": "claudeAgent",
+      "plan": "Pro",
+      "limits": {
+        "windows": [
+          {
+            "kind": "session",
+            "remainingPercent": 100,
+            "usedPercent": 0
+          },
+          {
+            "kind": "weekly",
+            "remainingPercent": 72,
+            "usedPercent": 28,
+            "resetsAt": "2030-01-07T12:00:00-05:00"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -22,3 +22,6 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "DTZ", "RUF"]
+
+[project.scripts]
+agent-lab = "agent_lab.cli:main"
