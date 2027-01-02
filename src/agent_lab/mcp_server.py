@@ -17,7 +17,7 @@ from .approvals import Inbox
 from .execution import propose, provider_health, run_approved
 from .providers import VerificationError
 from .recommendation import load_config, recommend
-from .repositories import Registry
+from .repositories import Registry, write_roots
 from .t3 import UsageError, collect_usage
 from .tasks import TaskNotFoundError, TaskQueue
 
@@ -263,8 +263,10 @@ def list_repositories() -> dict[str, Any]:
         "repositories": [
             {
                 "name": r["name"],
-                "editable": bool(r["editable"]),
+                "editable": bool(write_roots(r)),
                 "allowed": json.loads(r["allowed"]),
+                "read_paths": json.loads(r["allowed"]),
+                "write_paths": write_roots(r),
             }
             for r in Registry(TaskQueue()).entries()
         ]
@@ -275,16 +277,38 @@ def list_repositories() -> dict[str, Any]:
 async def request_repository_task(
     task_id: str,
     repository: str,
-    files: list[str],
-    mode: Literal["read", "edit"] = "read",
+    files: list[str] | None = None,
+    mode: Literal["read", "edit"] | None = None,
     timeout: int = 120,
+    read_paths: list[str] | None = None,
+    write_paths: list[str] | None = None,
 ):
-    """Request manual dashboard approval for specific committed files."""
+    """Request manual dashboard approval for committed repository files.
+
+    Use read_paths (files or directories) for context and write_paths (individual
+    files, also covered by read_paths) for the files that may change. Omit
+    write_paths for a read-only task. Alternatively, pass files with mode "read"
+    or "edit" to give every listed file the same access.
+    """
     try:
         queue = TaskQueue()
-        scope = await asyncio.to_thread(
-            Registry(queue).selection, repository, mode, files
-        )
+        registry = Registry(queue)
+        if files is not None:
+            if read_paths is not None or write_paths is not None:
+                raise ValueError("Use either files or read_paths and write_paths.")
+            select = (registry.selection, repository, mode or "read", files)
+        else:
+            if not read_paths:
+                raise ValueError("Specify files or read_paths.")
+            if mode and (mode == "edit") != bool(write_paths):
+                raise ValueError("mode does not match write_paths.")
+            select = (
+                registry.split_selection,
+                repository,
+                read_paths,
+                write_paths or [],
+            )
+        scope = await asyncio.to_thread(*select)
         plan = await asyncio.to_thread(propose, queue, _task_id(task_id), timeout)
         item = await asyncio.to_thread(Inbox(queue).submit, plan, scope)
         item["scope"] = scope

@@ -480,22 +480,29 @@ projects. Start with one file in a personal repository, for example from the
 Agent Lab checkout.
 
 ```sh
-uv run agent-lab repo add agent-lab . --allow README.md --edit
+uv run agent-lab repo add agent-lab . \
+  --allow README.md --allow src --allow tests --write README.md
 uv run agent-lab repo list
 ```
 
-Omit `--edit` for read-only access. Repeat `--allow` for other files or
-directories. Remove access with `uv run agent-lab repo remove agent-lab`.
+This lets tasks read all three paths but edit only `README.md`. Both options
+accept files or directories and can be repeated. `--read` is another name for
+`--allow`. Each `--write` path must be within an `--allow` path. Omit `--write`
+for read-only access, or use `--edit` instead to make every allowed path editable.
+
+To change permissions, run `uv run agent-lab repo remove agent-lab` and add the
+repository again. Existing registrations keep their current access. Removing one
+invalidates its open requests and any finished edits without a branch.
 Check file contents for secrets first. Filename filters cannot detect all
 sensitive data. Requests, results and patches are stored locally in plaintext.
 
 1. Use `list_repositories` and `create_task` in T3.
-2. Call `request_repository_task` with the task ID, repository alias,
-   `files=["README.md"]` and `mode="read"` or `mode="edit"`. Save the request ID.
-3. Check the provider, commit, paths and mode on the dashboard. Both modes
-   require manual approval even with a daily allowance. Only selected committed
-   text files (up to 12 files and 96,000 bytes) go into the provider prompt.
-   Local staged and unstaged content stays out of the prompt.
+2. Call `request_repository_task` with the task ID, repository alias and
+   [read and write scopes](#read-and-write-scopes). Save the request ID.
+3. Check the provider, commit and the **Can read** and **Can change** lists on
+   the dashboard. Every repository request requires manual approval, even with a
+   daily allowance. Only selected committed text files go into the provider
+   prompt. Local staged and unstaged content stays out of the prompt.
 4. Read the answer with `get_task`. For edits, open **View changes** or use
    `get_repository_review` with the request ID. Agent Lab applies exact
    replacements in a temporary detached worktree, checks the diff and parses
@@ -505,6 +512,30 @@ sensitive data. Requests, results and patches are stored locally in plaintext.
    `agent-lab/REQUEST_ID` branch. Your current checkout and index stay in place.
    Push and open a PR separately if desired. If HEAD or registration changes,
    request a fresh review.
+
+### Read and write scopes
+
+```text
+read_paths=["README.md", "src/", "tests/"]
+write_paths=["README.md"]
+```
+
+- `read_paths` takes up to 12 files or directories. Directories include their
+  tracked text files, leaving out symlinks, hidden files, unsupported types and
+  sensitive-looking names. The total limit is 100 files and 300,000 bytes.
+  All of it is sent to the provider, so larger scopes use more quota.
+- `write_paths` takes up to 12 individual files, including new ones. Each must
+  be covered by `read_paths` and by the repository's write permissions. Omit it
+  for a read-only task.
+
+An edit to any other file fails the whole task, and no patch is saved. Agent Lab
+checks the write scope when you submit, before the run, when applying edits and
+again before creating a branch.
+
+The older form, `files=["README.md"]` with `mode="read"` or `mode="edit"`, still
+works. It gives every listed file the same access, up to 12 files and 96,000 bytes.
+
+### Project tests
 
 Project tests are optional. To run pytest on edits, register with
 `--image sha256:...` using the full ID of a trusted local Docker image
