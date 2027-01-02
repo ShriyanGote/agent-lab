@@ -22,6 +22,7 @@ EXPECTED_TOOLS = {
     "preview_next_task",
     "execute_task",
     "test_approval",
+    "request_execution",
 }
 
 

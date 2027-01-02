@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Approvals · Agent Lab</title>
+<style nonce="NONCE_VALUE">
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f5;color:#172f30;font:16px/1.5 system-ui,sans-serif}
+main{max-width:740px;margin:auto;padding:22px clamp(16px,4vw,36px) 64px}
+header,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding-bottom:18px;border-bottom:1px solid #d4dedb;font-size:18px;font-weight:700}
+.brand{display:flex;align-items:center;gap:10px}
+.mark{background:#005f54;color:white;display:grid;place-items:center;border-radius:10px;width:36px;height:36px;font:bold 17px monospace}
+h1{letter-spacing:-1.1px;font-size:32px;line-height:1.2;margin:30px 0 10px}
+h2{font-size:16px;margin:30px 0 10px}
+p{margin:10px 0}
+small,.meta{font-size:14px;color:#516967}
+article,form{background:white;padding:20px;margin:12px 0;border:1px solid #d6e1dd;border-radius:16px;box-shadow:0 3px 6px #24373904}
+form{margin-top:24px}
+button,input{font:inherit;border:1px solid #c6d4d0;border-radius:10px;padding:11px 15px;min-height:46px}
+button{background:white;font-weight:600;color:#115750;cursor:pointer}
+button:disabled{opacity:.45}
+.primary{color:white;background:#006558;border-color:#006558;flex:2}
+.reject{color:#972f32;flex:1}
+.actions{margin-top:16px}
+form input,form button{display:block;width:100%;margin:10px 0}
+label{font-size:14px;font-weight:600}
+.tag{font-size:13px;font-weight:650;color:#575114;background:#fff2c9;border-radius:7px;padding:4px 9px;text-transform:capitalize}
+.past{background:#e5f0ec;color:#19534b}
+.prompt{font-size:18px;line-height:1.4;font-weight:550;overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:isolate;margin:16px 0}
+code{font-size:12px;overflow-wrap:anywhere;color:#536765}
+#notice{color:#903031}
+#notice:empty{display:none}
+#policy{padding:12px 14px;border-radius:10px;background:#deede8;color:#25514b;font-size:14px}
+[hidden]{display:none!important}
+</style>
+<main>
+<header><div class="brand"><span class="mark">A/</span>Agent Lab</div><button id="lock" hidden>Lock</button></header>
+<h1>Approvals</h1>
+<p id="notice" role="alert"></p>
+<form id="login">
+<label for="key">Dashboard key</label>
+<input type="password" id="key" required autocomplete="off" autocapitalize="none" spellcheck="false">
+<button class="primary">Unlock inbox</button>
+<small>Use the private key shown when you started the dashboard on your Mac.</small>
+</form>
+<section id="inbox" hidden>
+<div class="row"><span class="meta" id="sync"></span><button id="refresh">Refresh</button></div>
+<p id="policy"></p>
+<h2 id="count">Waiting for review</h2><div id="waiting"></div>
+<h2>Recent activity</h2><div id="history"></div>
+</section>
+</main>
+<script nonce="NONCE_VALUE">
+const by=id=>document.getElementById(id);
+const el=(name,text,style='')=>{
+  const node=document.createElement(name);
+  node.className=style;
+  node.textContent=text;
+  return node;
+};
+let token=sessionStorage.getItem('agent-lab')||'', busy=false, version='';
+function lock(){
+  token='';sessionStorage.removeItem('agent-lab');version='';
+  by('inbox').hidden=by('lock').hidden=true;by('login').hidden=false;
+  by('waiting').replaceChildren();by('history').replaceChildren();
+}
+by('lock').onclick=()=>{lock();by('notice').textContent=''};
+async function request(path,method='GET'){
+  const res=await fetch(path,{method,headers:{Authorization:'Bearer '+token},redirect:'error',credentials:'omit'});
+  if(res.status===401){lock();throw Error('Invalid key or dashboard restarted.')}
+  const data=await res.json();
+  if(!res.ok)throw Error(data.error||'Unable to connect.');
+  return data;
+}
+async function decide(item,action,card){
+  if(busy)return;
+  const yes=action==='approve';
+  const actionText=yes?'Send once to '+item.provider+' using your quota?':'Reject and cancel this task?';
+  if(!confirm(actionText+'\n\n'+item.description.slice(0,180)+'\n\nTask '+item.task_id))return;
+  busy=true;
+  card.querySelectorAll('button').forEach(b=>b.disabled=true);
+  try{
+    await request('/requests/'+item.id+'/'+action,'POST');
+    version='';
+  }catch(error){by('notice').textContent=error.message;version='';return}
+  finally{busy=false}
+  await refresh();
+}
+const date=t=>new Date(t*1000).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'});
+function card(item){
+  const active=item.state==='waiting',box=el('article',''),row=el('div','','row');
+  row.append(el('b',item.provider),el('span',item.state,'tag'+(active?'':' past')));
+  box.append(row,el('p',item.description,'prompt'),el('code',item.task_id));
+  box.append(el('p','Text only · '+item.timeout+'s limit · Attempt '+(item.attempt+1),'meta'));
+  if(active){
+    box.append(el('small','Uses subscription quota · Expires '+date(item.expires)));
+    const actions=el('div','','actions');
+    for(const [action,label,style] of [['reject','Reject','reject'],['approve','Approve once','primary']]){
+      const btn=el('button',label,style);
+      btn.onclick=()=>decide(item,action,box);actions.append(btn);
+    }
+    box.append(actions);
+  }else{
+    const who=item.decision==='policy'?'Daily allowance':item.decision==='human'?'Manual decision':'Requested';
+    box.append(el('small',who+' · '+date(item.decided||item.created)));
+    if(item.note)box.append(el('p',item.note,'meta'));
+  }
+  return box;
+}
+async function refresh(){
+  if(!token||busy)return;
+  busy=true;const current=token;
+  try{
+    const data=await request('/requests');
+    if(current!==token)return;
+    sessionStorage.setItem('agent-lab',token);
+    by('login').hidden=true;by('lock').hidden=by('inbox').hidden=false;
+    by('notice').textContent='';
+    by('sync').textContent='Updated '+new Date().toLocaleTimeString();
+    const snapshot=JSON.stringify(data);
+    if(snapshot===version)return;
+    version=snapshot;
+    by('policy').textContent=data.limit?'Supervised · '+data.used+' of '+data.limit+' automatic runs used today (UTC). Other tasks need review.':'Manual · Every dashboard request needs your approval.';
+    const waiting=data.items.filter(i=>i.state==='waiting'),past=data.items.filter(i=>i.state!=='waiting');
+    by('count').textContent='Waiting for review ('+waiting.length+')';
+    by('waiting').replaceChildren(...waiting.map(card));
+    by('history').replaceChildren(...past.map(card));
+    if(!waiting.length)by('waiting').append(el('p','No requests waiting. Use request_execution in T3 to submit a task.','meta'));
+    if(!past.length)by('history').append(el('p','No decisions yet.','meta'));
+  }catch(error){by('notice').textContent=error.message}
+  finally{busy=false}
+}
+by('login').onsubmit=event=>{event.preventDefault();token=by('key').value.trim();by('key').value='';refresh()};
+by('refresh').onclick=refresh;
+refresh();setInterval(()=>{if(!document.hidden)refresh()},5000);
+</script>
+</html>

@@ -196,11 +196,24 @@ def main(argv: list[str] | None = None) -> int:
     next_task.add_argument("--config", type=Path)
     next_task.add_argument("--json", action="store_true", dest="as_json")
 
+    dashboard = commands.add_parser("dashboard", help="Serve the local approval inbox")
+    dashboard.add_argument("--origin", default="http://127.0.0.1:8787")
+    dashboard.add_argument(
+        "--auto-limit",
+        type=int,
+        default=0,
+        help="Opt in to 1-20 short text requests per UTC day (default: manual)",
+    )
     execute = commands.add_parser("execute", help="Approve and run one pending task")
     execute.add_argument("id")
     execute.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args(argv)
     try:
+        if args.command == "dashboard":
+            from .dashboard import serve
+
+            serve(args.origin, args.auto_limit)
+            return 0
         if args.command == "execute":
             from .execution import propose, run_approved
 
