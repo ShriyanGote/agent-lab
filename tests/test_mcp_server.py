@@ -27,6 +27,7 @@ EXPECTED_TOOLS = {
     "request_repository_task",
     "get_repository_review",
     "get_evaluation",
+    "get_ai_review",
     "list_repositories",
 }
 

@@ -37,19 +37,24 @@ def isolated(root, base, deadline):
         yield work
 
 
-def prompt(root, scope, description, deadline):
-    sources = {}
+def sources(root, scope, deadline):
+    """Read the scope's files at its base commit. New files are None."""
+    files = {}
     for path in scope["paths"]:
         if path in scope["new"]:
-            sources[path] = None
+            files[path] = None
             continue
         data = git(
             root, "cat-file", "blob", scope["base"] + ":" + path, deadline=deadline
         )
         if b"\0" in data:
             raise ValueError("Binary input refused.")
-        sources[path] = data.decode("utf-8")
-    payload = {"task": description, "files": sources}
+        files[path] = data.decode("utf-8")
+    return files
+
+
+def prompt(root, scope, description, deadline):
+    payload = {"task": description, "files": sources(root, scope, deadline)}
     if "write_paths" in scope and scope["mode"] == "edit":
         payload["writable"] = writable_files(scope)
     task = json.dumps(payload, ensure_ascii=False)

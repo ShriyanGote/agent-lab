@@ -553,6 +553,8 @@ def configure(commands):
 def run_cli(args):
     import sys
 
+    from . import ai_review
+    from .ai_review import AIReviews
     from .approvals import Inbox
     from .evaluation import Evaluations, describe
 
@@ -598,6 +600,7 @@ def run_cli(args):
             print(json.dumps(scope, indent=2))
             print(review["checks"], review["tests"])
             print(describe(Evaluations(queue).result(args.request_id)))
+            print(ai_review.describe(AIReviews(queue).result(args.request_id)))
             for line in review["patch"].split("\n"):
                 print(ascii(line)[1:-1])
             return input(f"Create {ref} locally? Type BRANCH: ") == "BRANCH"

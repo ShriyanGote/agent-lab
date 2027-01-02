@@ -6,7 +6,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import evaluation, repositories
+from . import ai_review, evaluation, repositories
 from .models import ProviderQuota
 from .recommendation import ConfigError, Recommendation, load_config, recommend
 from .t3 import UsageError, collect_usage
@@ -166,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     repositories.configure(commands)
     evaluation.configure(commands)
+    ai_review.configure(commands)
     commands.add_parser("usage", parents=[common], help="Show remaining quotas")
     commands.add_parser("mcp", help="Run the local MCP server over stdio")
     recommendation = commands.add_parser(
@@ -217,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "eval":
             return evaluation.run_cli(args)
+        if args.command == "review":
+            return ai_review.run_cli(args)
         if args.command == "dashboard":
             from .dashboard import serve
 
