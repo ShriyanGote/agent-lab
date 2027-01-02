@@ -1,6 +1,7 @@
 # Default recommendation settings. Override any subset with
 # `agent-lab recommend --config my-config.toml "task"`. Tables are merged with
-# these defaults; lists are replaced.
+# these defaults; lists are replaced. Set AGENT_LAB_CONFIG to the file's path
+# to use it for the MCP server, dashboard and execution too.
 
 # When several task types match equally many keywords, the earliest one wins.
 # Specific activities come before generic ones.
@@ -24,6 +25,8 @@ reset = 10
 
 [freshness]
 max_age_minutes = 60
+# Execution rejects quota readings this old or older. At most 60.
+execution_max_age_minutes = 10
 # "warn" ranks providers with stale data and flags them. "exclude" drops them.
 stale_policy = "warn"
 

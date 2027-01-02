@@ -3,10 +3,17 @@
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 
 from . import worktree
-from .providers import available, command, now, process
-from .recommendation import load_config, recommend
+from .providers import (
+    VerificationError,
+    command,
+    now,
+    process,
+    verify_providers,
+)
+from .recommendation import ConfigError, load_config, recommend
 from .repositories import Registry
 from .tasks import MAX_RETRIES, TaskQueue
 
@@ -27,6 +34,23 @@ class Proposal:
         )
 
 
+def execution_config():
+    """Load settings without exposing local paths to MCP clients."""
+    try:
+        return load_config()
+    except ConfigError as error:
+        raise ValueError(
+            "Invalid Agent Lab configuration. Check the file in AGENT_LAB_CONFIG."
+        ) from error
+
+
+def provider_health(config=None):
+    config = config or execution_config()
+    return verify_providers(
+        timedelta(minutes=config.freshness.execution_max_age_minutes)
+    )
+
+
 def propose(queue: TaskQueue, task_id: str, timeout: int = 120) -> Proposal:
     if not 1 <= timeout <= 300:
         raise ValueError("Timeout must be between 1 and 300 seconds.")
@@ -35,12 +59,16 @@ def propose(queue: TaskQueue, task_id: str, timeout: int = 120) -> Proposal:
         raise ValueError("Only pending tasks within the retry limit can run.")
     if len(task["description"]) > 10000:
         raise ValueError("Task too long for execution.")
-    choice = recommend(
-        task["description"], available(), load_config(), now()
-    ).recommended
+    config = execution_config()
+    results = provider_health(config)
+    quotas = [r.quota for r in results if r.verified]
+    if not quotas:
+        raise VerificationError(results)
+    choice = recommend(task["description"], quotas, config, now()).recommended
     if not choice:
         raise ValueError(
-            "No verified provider. Check CLI logins and refresh T3 limits."
+            "Recommendation settings exclude every verified provider. "
+            "Check the file in AGENT_LAB_CONFIG."
         )
     return Proposal(task, choice, timeout, time.monotonic() + 120)
 

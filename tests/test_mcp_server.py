@@ -13,6 +13,7 @@ from agent_lab.tasks import TaskQueue
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_TOOLS = {
     "get_usage",
+    "get_provider_health",
     "recommend_agent",
     "create_task",
     "list_tasks",

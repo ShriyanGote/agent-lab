@@ -1,5 +1,6 @@
 """Load and validate recommendation settings from TOML."""
 
+import os
 import tomllib
 from enum import StrEnum
 from importlib.resources import files
@@ -53,6 +54,8 @@ class Weights(_Settings):
 
 class Freshness(_Settings):
     max_age_minutes: Positive
+    # Capped so that hours-old quota data can never authorize a run.
+    execution_max_age_minutes: Annotated[Positive, Field(le=60)]
     stale_policy: Literal["warn", "exclude"]
 
 
@@ -92,7 +95,12 @@ def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_config(path: Path | None = None) -> RecommendationConfig:
-    """Return the packaged defaults, overlaid with the TOML file at path."""
+    """Return the packaged defaults, overlaid with a TOML file.
+
+    Without a path, the file named by AGENT_LAB_CONFIG is used if it is set.
+    """
+    if path is None and (configured := os.environ.get("AGENT_LAB_CONFIG")):
+        path = Path(configured).expanduser()
     defaults = files(__package__).joinpath("default_config.toml")
     data = tomllib.loads(defaults.read_text(encoding="utf-8"))
     if path is not None:

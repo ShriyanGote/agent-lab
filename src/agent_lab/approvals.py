@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from .execution import Proposal, run_approved
+from .providers import VerificationError
 from .repositories import Registry
 from .tasks import TaskQueue
 
@@ -254,6 +255,8 @@ class Inbox:
                 else:
                     result = run_approved(self.queue, plan)
                 state, note = result["status"], result["error"]
+        except VerificationError as error:
+            note = str(error)
         except (ValueError, TimeoutError):
             note = "Task, repository or availability changed. Request a new review."
         finally:
