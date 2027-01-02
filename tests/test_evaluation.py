@@ -61,6 +61,7 @@ def sandbox(monkeypatch):
 
     monkeypatch.setattr(worktree, "run_sandboxed", run)
     monkeypatch.setattr(worktree, "image_available", lambda _: True)
+    monkeypatch.setattr(worktree, "remove_expired_containers", lambda: None)
     return runs
 
 
@@ -326,10 +327,10 @@ def test_changes_to_checks_are_flagged():
     assert not evaluation.affects_checks("src/contest.py")
 
 
-def test_cancelled_evaluation_is_not_saved(edited, evaluations, sandbox):
+def test_cancelled_evaluation_never_counts(edited, evaluations, sandbox):
     with pytest.raises(EvaluationCancelled):
         evaluations.evaluate(edited.rid, lambda: True)
-    assert evaluations.result(edited.rid)["status"] == "not_evaluated"
+    assert evaluations.result(edited.rid)["status"] == "interrupted"
 
 
 def test_command_line(edited, evaluations, sandbox, capsys):

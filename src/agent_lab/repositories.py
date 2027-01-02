@@ -1,5 +1,7 @@
 """Owner-managed repositories and immutable file selections."""
 
+import getpass
+import hashlib
 import json
 import os
 import re
@@ -330,11 +332,86 @@ class Registry:
         return root
 
 
-def branch(queue, request_id, confirm):
-    """Rebuild the reviewed patch using a private Git index. Never checkout or push."""
+class BranchAudit:
+    """A record of every branch decision. Saved before the branch is created."""
+
+    def __init__(self, queue):
+        self.queue = queue
+        with closing(queue._connect()) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS branch_audit(
+                id TEXT PRIMARY KEY, request_id TEXT NOT NULL,
+                task_id TEXT NOT NULL, base TEXT NOT NULL,
+                patch_sha256 TEXT NOT NULL, profile_sha256 TEXT,
+                evaluation_id TEXT, evaluation_status TEXT NOT NULL,
+                override INTEGER NOT NULL, reason TEXT, user TEXT NOT NULL,
+                created REAL NOT NULL, outcome TEXT NOT NULL)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS branch_audit_keep
+                BEFORE DELETE ON branch_audit
+                BEGIN SELECT RAISE(ABORT, 'Audit records are permanent'); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS branch_audit_fixed
+                BEFORE UPDATE ON branch_audit
+                WHEN OLD.outcome != 'authorized' OR NEW.id != OLD.id
+                OR NEW.request_id != OLD.request_id OR NEW.override != OLD.override
+                OR NEW.reason IS NOT OLD.reason OR NEW.user != OLD.user
+                OR NEW.evaluation_status != OLD.evaluation_status
+                BEGIN SELECT RAISE(ABORT, 'Audit records are permanent'); END""")
+
+    def authorize(self, row, gate, reason):
+        audit_id = str(uuid4())
+        with closing(self.queue._connect()) as db:
+            db.execute(
+                "INSERT INTO branch_audit VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    audit_id,
+                    row["id"],
+                    row["task_id"],
+                    gate.base,
+                    gate.patch_sha256,
+                    gate.profile_sha256,
+                    gate.evaluation_id,
+                    gate.status,
+                    int(reason is not None),
+                    reason,
+                    getpass.getuser(),
+                    time.time(),
+                    "authorized",
+                ),
+            )
+        return audit_id
+
+    def finish(self, audit_id, outcome):
+        with closing(self.queue._connect()) as db:
+            db.execute(
+                "UPDATE branch_audit SET outcome=? WHERE id=?", (outcome, audit_id)
+            )
+
+    def entries(self, request_id=None):
+        with closing(self.queue._connect()) as db:
+            rows = db.execute(
+                "SELECT * FROM branch_audit WHERE ? IS NULL OR request_id=? "
+                "ORDER BY rowid",
+                (request_id, request_id),
+            )
+            return [{**dict(r), "override": bool(r["override"])} for r in rows]
+
+
+def override_reason(text):
+    text = text.strip() if isinstance(text, str) else ""
+    if not 10 <= len(text) <= 500 or not text.isprintable():
+        raise ValueError("An override needs a one-line reason of 10 to 500 characters.")
+    return text
+
+
+def branch(queue, request_id, confirm, override=None):
+    """Rebuild the reviewed patch using a private Git index. Never checkout or push.
+
+    A configured profile must have passed for this exact patch. Only the local CLI
+    supplies override, which asks a person for a reason after showing the results.
+    """
     import tempfile
 
     from .approvals import Inbox
+    from .evaluation import Evaluations
 
     inbox = Inbox(queue)
     with closing(queue._connect()) as db:
@@ -347,11 +424,31 @@ def branch(queue, request_id, confirm):
         raise ValueError("Only a completed repository review can create a branch.")
     review = inbox.review(request_id)
     scope = json.loads(row["scope"])
-    root = Registry(queue).verify(scope)
+    registry, evaluations, audit = (
+        Registry(queue),
+        Evaluations(queue),
+        BranchAudit(queue),
+    )
+    root = registry.verify(scope)
     ref = "refs/heads/agent-lab/" + request_id
+    gate = evaluations.gate(request_id)
+    reason = None
+    if not gate.allowed:
+        if not gate.overridable or override is None:
+            raise ValueError(f"Branch blocked. {gate.message}")
+        reason = override_reason(override(gate))
     if not confirm(ref, scope, review):
         raise ValueError("Branch creation declined.")
-    Registry(queue).verify(scope)
+
+    def recheck():
+        registry.verify(scope)
+        if (
+            evaluations.gate(request_id) != gate
+            or hashlib.sha256(review["patch"].encode()).hexdigest() != gate.patch_sha256
+        ):
+            raise ValueError("The patch or its evaluation changed. Review it again.")
+
+    recheck()
     with tempfile.TemporaryDirectory() as tmp:
         env = {
             "GIT_INDEX_FILE": str(Path(tmp) / "index"),
@@ -402,7 +499,15 @@ def branch(queue, request_id, confirm):
             .decode()
             .strip()
         )
-        git(root, "update-ref", ref, commit, "")
+        audit_id = audit.authorize(row, gate, reason)
+        outcome = "failed"
+        try:
+            # Nothing but creating the branch happens after this check.
+            recheck()
+            git(root, "update-ref", ref, commit, "")
+            outcome = "created"
+        finally:
+            audit.finish(audit_id, outcome)
     return ref
 
 
@@ -433,8 +538,16 @@ def configure(commands):
     add.add_argument("--image", help="Pinned local pytest image ID (sha256:...)")
     actions.add_parser("list")
     actions.add_parser("remove").add_argument("name")
-    for action in ("review", "branch"):
-        actions.add_parser(action).add_argument("request_id")
+    actions.add_parser("review").add_argument("request_id")
+    create = actions.add_parser("branch")
+    create.add_argument("request_id")
+    create.add_argument(
+        "--override",
+        action="store_true",
+        help="Accept a failed, incomplete or timed-out evaluation, with a reason",
+    )
+    history = actions.add_parser("audit", help="Show branch decisions")
+    history.add_argument("request_id", nargs="?")
 
 
 def run_cli(args):
@@ -465,7 +578,19 @@ def run_cli(args):
         print(json.dumps(entries, indent=2))
     elif args.action == "review":
         print(json.dumps(Inbox(queue).review(args.request_id), indent=2))
+    elif args.action == "audit":
+        print(json.dumps(BranchAudit(queue).entries(args.request_id), indent=2))
     else:
+
+        def override(gate):
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise ValueError("An override requires an interactive terminal.")
+            print(describe(Evaluations(queue).result(args.request_id)))
+            reason = override_reason(input("Reason for overriding (saved): "))
+            phrase = "OVERRIDE " + gate.patch_sha256[:8]
+            if input(f"Type {phrase} to accept this result: ") != phrase:
+                raise ValueError("Override declined.")
+            return reason
 
         def confirm(ref, scope, review):
             if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -477,4 +602,6 @@ def run_cli(args):
                 print(ascii(line)[1:-1])
             return input(f"Create {ref} locally? Type BRANCH: ") == "BRANCH"
 
-        print(branch(queue, args.request_id, confirm))
+        print(
+            branch(queue, args.request_id, confirm, override if args.override else None)
+        )

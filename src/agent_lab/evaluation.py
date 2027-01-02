@@ -7,12 +7,13 @@ creates a branch or approves anything.
 
 import hashlib
 import json
+import os
 import re
-import shutil
 import tempfile
 import time
 import tomllib
 from contextlib import closing
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Self
@@ -58,8 +59,60 @@ _CHECK_FILES = frozenset(
 )
 
 
+_MESSAGES = {
+    "passed": "All required checks passed.",
+    "not_configured": "UNEVALUATED: this repository has no validation profile.",
+    "failed": "A required check failed.",
+    "timed_out": "A required check timed out.",
+    "incomplete": "A required check was skipped or unavailable.",
+    "stale": "The evaluation is out of date. Run it again.",
+    "interrupted": "The evaluation was interrupted. Run it again.",
+    "running": "The evaluation is still running. Wait for it to finish.",
+    "not_evaluated": "This patch has not been evaluated. Run the evaluation first.",
+}
+# A person can accept these after seeing the results. The rest have no result.
+OVERRIDABLE = frozenset({"failed", "timed_out", "incomplete"})
+
+
+def explain(status: str) -> str:
+    return _MESSAGES.get(status, "Unknown evaluation status.")
+
+
 class EvaluationCancelled(Exception):
-    """The evaluation was stopped, so no result was saved."""
+    """The evaluation was stopped before it had a result."""
+
+
+@dataclass(frozen=True)
+class Gate:
+    """Exactly what a branch decision is based on. Any change invalidates it."""
+
+    status: str
+    evaluation_id: str | None
+    base: str
+    patch_sha256: str
+    profile_sha256: str | None
+
+    @property
+    def allowed(self) -> bool:
+        return self.status in ("passed", "not_configured")
+
+    @property
+    def overridable(self) -> bool:
+        return self.status in OVERRIDABLE
+
+    @property
+    def message(self) -> str:
+        return explain(self.status)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 class _Settings(BaseModel):
@@ -261,9 +314,10 @@ class Evaluations:
                 profile TEXT NOT NULL, profile_sha256 TEXT NOT NULL,
                 image TEXT NOT NULL, status TEXT NOT NULL, checks TEXT NOT NULL,
                 affects_checks TEXT NOT NULL, created REAL NOT NULL,
-                duration REAL NOT NULL)""")
+                duration REAL NOT NULL, pid INTEGER NOT NULL,
+                expires REAL NOT NULL)""")
             db.execute("""CREATE INDEX IF NOT EXISTS evaluations_request
-                ON evaluations(request_id, created)""")
+                ON evaluations(request_id)""")
 
     def _registration(self, name: str) -> str:
         for entry in self.registry.entries():
@@ -319,17 +373,87 @@ class Evaluations:
             raise ValueError("Only completed repository edits can be evaluated.")
         return row, scope, self.inbox.review(request_id)
 
+    @staticmethod
+    def _newest(db, request_id: str):
+        return db.execute(
+            "SELECT * FROM evaluations WHERE request_id=? ORDER BY rowid DESC LIMIT 1",
+            (request_id,),
+        ).fetchone()
+
+    @staticmethod
+    def _status(saved) -> str:
+        """Return the stored status, unless its own checks do not support it."""
+        if saved["status"] == "running":
+            live = time.time() < saved["expires"] and _alive(saved["pid"])
+            return "running" if live else "interrupted"
+        if saved["status"] == "passed":
+            return overall(json.loads(saved["checks"]))
+        return saved["status"]
+
     def evaluate(self, request_id: str, cancelled=lambda: False) -> dict:
-        """Run every configured check once and save the result."""
+        """Run every configured check once and save the result.
+
+        The row is claimed first, so an earlier pass stops counting while a new
+        evaluation runs, and two evaluations of one request cannot overlap.
+        """
         row, scope, review = self._request(request_id)
         configured = self._profile(scope["registration"])
         if configured is None:
             raise ValueError("No validation profile is configured for this repository.")
         profile, image, digest = configured
+        worktree.remove_expired_containers()
+        evaluation_id = str(uuid4())
         created, started = time.time(), time.monotonic()
-        checks = self._run(profile, image, scope, review, cancelled)
-        if cancelled():
-            raise EvaluationCancelled
+        with closing(self.queue._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            newest = self._newest(db, request_id)
+            if newest and self._status(newest) == "running":
+                raise ValueError("An evaluation of this request is already running.")
+            db.execute(
+                "INSERT INTO evaluations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    evaluation_id,
+                    request_id,
+                    row["task_id"],
+                    scope["base"],
+                    _sha256(review["patch"]),
+                    profile.name,
+                    digest,
+                    image,
+                    "running",
+                    "[]",
+                    json.dumps([f for f in review["files"] if affects_checks(f)]),
+                    created,
+                    0.0,
+                    os.getpid(),
+                    # Allow for container cleanup after the last check.
+                    created + profile.timeout + 120,
+                ),
+            )
+            db.commit()
+        status, checks = "interrupted", []
+        try:
+            checks = self._run(profile, image, scope, review, cancelled)
+            if cancelled():
+                raise EvaluationCancelled
+            checks += self._unconfigured(profile)
+            status = overall(checks)
+        finally:
+            with closing(self.queue._connect()) as db:
+                db.execute(
+                    "UPDATE evaluations SET status=?,checks=?,duration=? WHERE id=?",
+                    (
+                        status,
+                        json.dumps(checks),
+                        round(time.monotonic() - started, 2),
+                        evaluation_id,
+                    ),
+                )
+        return self.result(request_id)
+
+    @staticmethod
+    def _unconfigured(profile) -> list[dict]:
+        checks = []
         for kind in KINDS:
             if all(check.kind != kind for check in profile.checks):
                 checks.append(
@@ -344,26 +468,7 @@ class Evaluations:
                         "summary": "Not configured in the validation profile.",
                     }
                 )
-        with closing(self.queue._connect()) as db:
-            db.execute(
-                "INSERT INTO evaluations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    str(uuid4()),
-                    request_id,
-                    row["task_id"],
-                    scope["base"],
-                    _sha256(review["patch"]),
-                    profile.name,
-                    digest,
-                    image,
-                    overall(checks),
-                    json.dumps(checks),
-                    json.dumps([f for f in review["files"] if affects_checks(f)]),
-                    created,
-                    round(time.monotonic() - started, 2),
-                ),
-            )
-        return self.result(request_id)
+        return checks
 
     def _run(self, profile, image, scope, review, cancelled) -> list[dict]:
         deadline = time.monotonic() + profile.timeout
@@ -377,9 +482,7 @@ class Evaluations:
             ):
                 apply_patch(work, scope, review, deadline)
                 src = Path(tmp).resolve() / "src"
-                shutil.copytree(
-                    work, src, symlinks=True, ignore=shutil.ignore_patterns(".git")
-                )
+                worktree.container_copy(work, src)
                 if not worktree.image_available(image):
                     raise ValueError("Docker or the configured image is unavailable.")
                 for check in profile.checks:
@@ -414,19 +517,19 @@ class Evaluations:
         row, scope, review = self._request(request_id)
         configured = self._profile(scope["registration"])
         with closing(self.queue._connect()) as db:
-            saved = db.execute(
-                """SELECT * FROM evaluations WHERE request_id=?
-                ORDER BY created DESC, rowid DESC LIMIT 1""",
-                (request_id,),
-            ).fetchone()
+            saved = self._newest(db, request_id)
         if saved is None:
+            status = "not_evaluated" if configured else "not_configured"
             return {
                 "request_id": request_id,
                 "task_id": row["task_id"],
-                "status": "not_evaluated" if configured else "not_configured",
+                "status": status,
+                "message": explain(status),
                 "checks": [],
             }
         result = dict(saved)
+        del result["pid"], result["expires"]
+        result["status"] = self._status(saved)
         result["checks"] = json.loads(saved["checks"])
         result["affects_checks"] = json.loads(saved["affects_checks"])
         reason = None
@@ -438,9 +541,23 @@ class Evaluations:
             reason = "The repository, profile or image changed after this evaluation."
         if reason:
             result.update(
-                status="stale", previous_status=saved["status"], stale_reason=reason
+                status="stale", previous_status=result["status"], stale_reason=reason
             )
+        result["message"] = explain(result["status"])
         return result
+
+    def gate(self, request_id: str) -> Gate:
+        """Return the current evaluation identity for a branch decision."""
+        _, scope, review = self._request(request_id)
+        configured = self._profile(scope["registration"])
+        result = self.result(request_id)
+        return Gate(
+            result["status"],
+            result.get("id"),
+            scope["base"],
+            _sha256(review["patch"]),
+            configured[2] if configured else None,
+        )
 
     def brief(self, request_id: str) -> dict | None:
         """Return the result without check output, or None if there is no edit."""
@@ -473,7 +590,7 @@ class Evaluations:
 
 def describe(result: dict) -> str:
     """Format a result for the terminal. Check output is escaped."""
-    lines = [f"Evaluation: {result['status']}"]
+    lines = [f"Evaluation: {result['status']}. {result['message']}"]
     if result.get("stale_reason"):
         lines.append(f"{result['stale_reason']} It was {result['previous_status']}.")
     for check in result["checks"]:

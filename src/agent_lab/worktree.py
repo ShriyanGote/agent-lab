@@ -18,6 +18,9 @@ from .repositories import MAX_BYTES, git, writable_files
 
 MAX_OUTPUT = 5_000_000  # Stop a check that prints more than this.
 KEPT_OUTPUT = 16_000
+EXPIRES_LABEL = "agent-lab.expires"
+_PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY")
+PROXY_VARIABLES = (*_PROXIES, *map(str.lower, _PROXIES))
 
 
 @contextmanager
@@ -149,7 +152,15 @@ def apply_edits(work, scope, response, deadline):
     }
 
 
-def sandbox_args(name, src, image, command, executable_tmp=False):
+def container_copy(work, src):
+    """Copy a checkout without Git data, readable by the unprivileged user."""
+    shutil.copytree(work, src, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    for path in [src, *src.rglob("*")]:
+        if not path.is_symlink():
+            path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o100 else 0o644)
+
+
+def sandbox_args(name, src, image, command, executable_tmp=False, expires=0):
     """Container options shared by every check: no network or host write access."""
     # Docker mounts tmpfs as noexec unless told otherwise.
     execute = "exec" if executable_tmp else "noexec"
@@ -160,6 +171,9 @@ def sandbox_args(name, src, image, command, executable_tmp=False):
         "--init",  # Reap orphans, which would otherwise use up the process limit.
         "--name",
         name,
+        # Lets a later evaluation remove the container if this process is killed.
+        f"--label={EXPIRES_LABEL}={int(expires)}",
+        "--log-driver=none",
         "--pull=never",
         "--network=none",
         "--cap-drop=ALL",
@@ -168,12 +182,16 @@ def sandbox_args(name, src, image, command, executable_tmp=False):
         "--read-only",
         "--pids-limit=128",
         "--memory=1g",
+        "--memory-swap=1g",
         "--cpus=1",
         f"--tmpfs=/tmp:rw,{execute},nosuid,size=128m",
         "--workdir=/project",
         "--mount",
         f"type=bind,src={src},dst=/project,readonly",
         "--env=PYTHONPATH=/project/src:/project",
+        # The Docker client otherwise adds its own proxy settings, which can hold
+        # credentials.
+        *(f"--env={name}=" for name in PROXY_VARIABLES),
         f"--entrypoint={command[0]}",
         image,
         *command[1:],
@@ -185,16 +203,26 @@ def remove_container(name):
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=10)
 
 
+def remove_expired_containers():
+    """Remove containers left running by an Agent Lab process that was killed."""
+    listing = ["docker", "ps", "-a", "--filter", f"label={EXPIRES_LABEL}", "--format"]
+    listing.append('{{.ID}} {{.Label "' + EXPIRES_LABEL + '"}}')
+    with suppress(OSError, subprocess.SubprocessError):
+        found = subprocess.run(listing, capture_output=True, text=True, timeout=10)
+        for line in found.stdout.splitlines():
+            container, _, expires = line.partition(" ")
+            if expires.isdigit() and int(expires) < time.time():
+                remove_container(container)
+
+
 def image_available(image):
+    """Whether Docker has exactly this image ID, not a tag that resolves to it."""
+    inspect = ["docker", "image", "inspect", "--format", "{{.Id}}", image]
     try:
-        return (
-            subprocess.run(
-                ["docker", "image", "inspect", image], capture_output=True, timeout=15
-            ).returncode
-            == 0
-        )
+        found = subprocess.run(inspect, capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError):
         return False
+    return found.returncode == 0 and found.stdout.strip() == image
 
 
 @dataclass(frozen=True)
@@ -209,7 +237,8 @@ def run_sandboxed(
 ) -> SandboxRun:
     """Run one command in a container, keeping a bounded amount of its output."""
     name = "agent-lab-" + uuid4().hex
-    args = sandbox_args(name, src, image, command, executable_tmp)
+    expires = time.time() + max(0, deadline - time.monotonic()) + 30
+    args = sandbox_args(name, src, image, command, executable_tmp, expires)
     tail, total, stopped = b"", 0, None
     with (
         subprocess.Popen(
@@ -253,7 +282,7 @@ def run_tests(work, image, deadline, cancelled):
     """Run the owner's pinned pytest image with no network or host write access."""
     with tempfile.TemporaryDirectory() as temp:
         src = Path(temp) / "src"
-        shutil.copytree(work, src, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        container_copy(work, src)
         command = ["python", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
         if cancelled() or time.monotonic() >= deadline:
             raise TimeoutError

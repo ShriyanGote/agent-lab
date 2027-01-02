@@ -591,13 +591,45 @@ repository is still at its base commit.
 | `timed_out` | A required check ran out of time, and none failed |
 | `incomplete` | A required check was skipped or unavailable |
 | `stale` | The patch, base commit, repository, profile or image has changed |
+| `running` | The evaluation has not finished |
+| `interrupted` | The evaluation stopped before it had a result |
 | `not_evaluated` | A profile is configured, but no evaluation has run |
-| `not_configured` | The repository has no profile |
+| `not_configured` | The repository has no profile, so the patch is unevaluated |
 
 Each check is `passed`, `failed`, `skipped`, `unavailable` or `timed_out`, with
 its exit code, duration and the end of its output. Optional checks are reported
 but do not affect the overall status. Each result stores the task and request
 IDs, base commit, image, and SHA-256 hashes of the patch and profile.
+
+### Branch creation
+
+Once a repository has a profile, `repo branch` needs a current `passed` result
+for that exact patch. It checks the patch, result, profile, image, base commit
+and write scope again immediately before creating the branch. You still review
+the patch and type `BRANCH`.
+
+| Status | What to do |
+| --- | --- |
+| `failed`, `timed_out`, `incomplete` | Fix and request a new edit, run it again, or override |
+| `stale`, `interrupted`, `not_evaluated` | Run `eval run REQUEST_ID`. These cannot be overridden |
+| `running` | Wait. Only one evaluation per request can run at a time |
+| `not_configured` | Allowed, but shown as `UNEVALUATED` |
+
+To accept a result that did not pass, run this yourself in a terminal:
+
+```bash
+uv run agent-lab repo branch REQUEST_ID --override
+uv run agent-lab repo audit REQUEST_ID
+```
+
+The override shows the results, asks for a reason and makes you type a phrase
+tied to the patch. Every branch decision is saved with its evaluation, user,
+time, and any override reason. `repo audit` lists them. There is no override in
+MCP or the dashboard.
+
+This protects against mistakes and MCP clients, not against an agent with shell
+access to your account, which could imitate a terminal, edit the database or use
+Git directly. Do not give agents shell access outside a sandbox.
 
 ### Your own profiles
 
@@ -630,8 +662,9 @@ timeout = 60
 
 Commands run without a shell. Absolute paths, `..` and options that skip or
 weaken a check, such as `--exit-zero`, are refused. The image must contain the
-tools and dependencies, as containers have no network. `/tmp` is the only
-writable location. Set `executable_tmp = true` if tests run programs from it.
+tools and dependencies, as containers have no network. The project is read-only,
+so tests must write to `/tmp`. Set `executable_tmp = true` if tests run programs
+from it.
 
 ### Security and limits
 
@@ -639,11 +672,14 @@ writable location. Set `executable_tmp = true` if tests run programs from it.
   repository, and MCP clients cannot change it or start an evaluation.
 - Each check gets a new container with no network, a read-only filesystem, no
   capabilities, an unprivileged user, 1 GB of memory, one CPU and 128 processes.
+  Only the patched copy is mounted. Host environment variables and Docker proxy
+  settings are not passed in, and the image must match its configured ID exactly.
   Containers share the host's Docker kernel, so they are not a perfect boundary.
 - A check that prints over 5 MB is stopped. Only the last 2,000 characters are kept.
   Treat that text as untrusted.
 - **A pass is evidence, not proof.** Edited code runs inside the test process and
   could fake a passing result. Results list changed tests and check settings, which
   can also weaken a check. Always review the patch.
-- Evaluation never approves, retries, branches or merges. `repo branch` shows the
-  result but still asks you to decide, even if the evaluation failed.
+- If Agent Lab is killed during a check, its container can keep running until the
+  next evaluation removes it.
+- Evaluation never approves, retries, branches or merges.
