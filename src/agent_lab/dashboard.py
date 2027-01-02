@@ -105,6 +105,13 @@ def create_app(queue: TaskQueue, token: str, origin: str = LOCAL, auto_limit: in
     def requests():
         return {**inbox.snapshot(), "limit": auto_limit}
 
+    @app.get("/reviews/{rid}")
+    def review(rid: UUID):
+        try:
+            return inbox.review(str(rid))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+
     @app.post("/requests/{rid}/{decision}")
     def decide(rid: UUID, decision: str):
         if decision not in ("approve", "reject"):

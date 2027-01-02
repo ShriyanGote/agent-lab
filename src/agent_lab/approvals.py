@@ -1,5 +1,6 @@
 """Version-bound approvals. Only the dashboard service consumes requests."""
 
+import json
 import re
 import time
 from contextlib import closing, contextmanager
@@ -7,6 +8,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from .execution import Proposal, run_approved
+from .repositories import Registry
 from .tasks import TaskQueue
 
 # An opt-in convenience filter for *advisory text only*, never a grant of
@@ -53,6 +55,24 @@ class Inbox:
                 WHERE state IN ('waiting','approved','processing');
             """)
 
+            db.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(approvals)")}
+            if "scope" not in columns:
+                db.execute("ALTER TABLE approvals ADD COLUMN scope TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS reviews (
+              request_id TEXT PRIMARY KEY REFERENCES approvals(id),
+              data TEXT NOT NULL)""")
+            db.commit()
+
+    def review(self, rid: str):
+        with closing(self.queue._connect()) as db:
+            row = db.execute(
+                "SELECT data FROM reviews WHERE request_id=?", (rid,)
+            ).fetchone()
+            if not row:
+                raise ValueError("No review for this request.")
+            return json.loads(row["data"])
+
     @contextmanager
     def transaction(self):
         with closing(self.queue._connect()) as db:
@@ -70,7 +90,8 @@ class Inbox:
             yield db
             db.commit()
 
-    def submit(self, plan: Proposal) -> dict:
+    def submit(self, plan: Proposal, scope: dict | None = None) -> dict:
+        encoded = json.dumps(scope, sort_keys=True) if scope else None
         task = plan.task
         with self.transaction() as db:
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()
@@ -82,6 +103,10 @@ class Inbox:
                 (task["id"],),
             ).fetchone()
             if old:
+                if old["scope"] != encoded:
+                    raise ValueError(
+                        "A different request already exists for this task."
+                    )
                 return dict(old)
             rid = str(uuid4())
             now = time.time()
@@ -101,6 +126,8 @@ class Inbox:
                     now + 86400,
                 ),
             )
+            if encoded:
+                db.execute("UPDATE approvals SET scope=? WHERE id=?", (encoded, rid))
             return dict(
                 db.execute("SELECT * FROM approvals WHERE id=?", (rid,)).fetchone()
             )
@@ -146,19 +173,25 @@ class Inbox:
                     "processing",
                 ):
                     break
-                items.append(dict(row))
+                item = dict(row)
+                if item["scope"]:
+                    item["scope"] = json.loads(item["scope"])
+                items.append(item)
             return {"items": items, "used": self.used(db)}
 
     def take(self, limit: int, started: float):
         """Consume a decision once, including across concurrent dashboard processes."""
         with self.transaction() as db:
             row = db.execute("""SELECT * FROM approvals WHERE state='approved'
-                            ORDER BY decided LIMIT 1""").fetchone()
+                AND (scope IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM approvals WHERE state='processing'
+                    AND scope IS NOT NULL
+                )) ORDER BY decided LIMIT 1""").fetchone()
             if row is None and limit > 0 and self.used(db) < limit:
                 # Never auto-run requests made before this dashboard was started.
                 candidates = db.execute(
                     """SELECT * FROM approvals WHERE state='waiting'
-                    AND created>=? ORDER BY created""",
+                    AND scope IS NULL AND created>=? ORDER BY created""",
                     (max(started, time.time() - 120),),
                 )
                 row = next(
@@ -202,10 +235,27 @@ class Inbox:
                     row["timeout"],
                     time.monotonic() + end - time.time(),
                 )
-                result = run_approved(self.queue, plan)
+                if row["scope"]:
+                    if row["decision"] != "human":
+                        raise ValueError("Manual review required.")
+                    scope = json.loads(row["scope"])
+                    root = Registry(self.queue).verify(scope)
+
+                    def save(data):
+                        with closing(self.queue._connect()) as db:
+                            db.execute(
+                                "INSERT INTO reviews VALUES (?,?)",
+                                (row["id"], json.dumps(data)),
+                            )
+
+                    result = run_approved(
+                        self.queue, plan, repository=(root, scope, save)
+                    )
+                else:
+                    result = run_approved(self.queue, plan)
                 state, note = result["status"], result["error"]
-        except ValueError:
-            pass
+        except (ValueError, TimeoutError):
+            note = "Task, repository or availability changed. Request a new review."
         finally:
             with self.transaction() as db:
                 db.execute(

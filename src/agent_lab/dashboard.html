@@ -33,6 +33,9 @@ code{font-size:12px;overflow-wrap:anywhere;color:#536765}
 #notice:empty{display:none}
 #policy{padding:12px 14px;border-radius:10px;background:#deede8;color:#25514b;font-size:14px}
 [hidden]{display:none!important}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 monospace;color:#effbf7;background:#162f30;padding:12px;border-radius:10px}
+.scope{background:#edf4f2;padding:12px;border-radius:10px;overflow-wrap:anywhere}
+.scope b,.scope code{display:block}
 </style>
 <main>
 <header><div class="brand"><span class="mark">A/</span>Agent Lab</div><button id="lock" hidden>Lock</button></header>
@@ -77,7 +80,8 @@ async function decide(item,action,card){
   if(busy)return;
   const yes=action==='approve';
   const actionText=yes?'Send once to '+item.provider+' using your quota?':'Reject and cancel this task?';
-  if(!confirm(actionText+'\n\n'+item.description.slice(0,180)+'\n\nTask '+item.task_id))return;
+  const target=item.scope?' '+item.scope.mode+' · '+item.scope.repository+' @ '+item.scope.base.slice(0,10):'';
+  if(!confirm(actionText+target+'\n\n'+item.description.slice(0,180)+'\n\nTask '+item.task_id))return;
   busy=true;
   card.querySelectorAll('button').forEach(b=>b.disabled=true);
   try{
@@ -92,7 +96,19 @@ function card(item){
   const active=item.state==='waiting',box=el('article',''),row=el('div','','row');
   row.append(el('b',item.provider),el('span',item.state,'tag'+(active?'':' past')));
   box.append(row,el('p',item.description,'prompt'),el('code',item.task_id));
-  box.append(el('p','Text only · '+item.timeout+'s limit · Attempt '+(item.attempt+1),'meta'));
+  const scope=item.scope;
+  if(scope){
+    const info=el('div','','scope');
+    info.append(el('b',(scope.mode==='edit'?'Isolated edits':'Read only')+' · '+scope.repository),
+      el('code',scope.base),el('p','Files shared with '+item.provider,'meta'));
+    for(const path of scope.paths)info.append(el('code',path+(scope.new.includes(path)?' (new)':'')));
+    if(scope.mode==='edit'){
+      info.append(el('p',scope.image?'Checks and isolated pytest':'Static checks only · No test image','meta'));
+      if(scope.image)info.append(el('code',scope.image));
+    }
+    box.append(info);
+  }
+  box.append(el('p',(scope?'Manual review':'Text only')+' · '+item.timeout+'s limit · Attempt '+(item.attempt+1),'meta'));
   if(active){
     box.append(el('small','Uses subscription quota · Expires '+date(item.expires)));
     const actions=el('div','','actions');
@@ -104,6 +120,18 @@ function card(item){
   }else{
     const who=item.decision==='policy'?'Daily allowance':item.decision==='human'?'Manual decision':'Requested';
     box.append(el('small',who+' · '+date(item.decided||item.created)));
+    if(scope?.mode==='edit' && ['failed','completed'].includes(item.state)){
+      const show=el('button','View changes'),area=el('div','');
+      show.onclick=async()=>{
+        if(area.childElementCount){area.replaceChildren();show.textContent='View changes';return}
+        try{
+          const data=await request('/reviews/'+item.id);
+          area.append(el('p',data.checks+' '+data.tests,'meta'),el('pre',data.patch));
+          show.textContent='Hide changes';
+        }catch(error){area.append(el('p',error.message,'meta'))}
+      };
+      box.append(el('p',''),show,area);
+    }
     if(item.note)box.append(el('p',item.note,'meta'));
   }
   return box;
