@@ -73,6 +73,26 @@ def propose(queue: TaskQueue, task_id: str, timeout: int = 120) -> Proposal:
     return Proposal(task, choice, timeout, time.monotonic() + 120)
 
 
+def run_provider(args, prompt: bytes, deadline, cancelled=lambda: False):
+    """Return a restricted provider's text answer, or None if it gave none.
+
+    Raises TimeoutError when the deadline passes or the run is cancelled.
+    """
+    with process(args) as child:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or cancelled():
+                raise TimeoutError
+            try:
+                output, _ = child.communicate(prompt, timeout=min(left, 0.5))
+            except subprocess.TimeoutExpired:
+                prompt = None
+                continue
+            if child.returncode == 0 and output.strip():
+                return output.decode(errors="replace").strip()
+            return None
+
+
 def run_approved(queue: TaskQueue, proposal: Proposal, *, repository=None) -> dict:
     task = proposal.task
     provider = proposal.provider
@@ -106,24 +126,8 @@ def run_approved(queue: TaskQueue, proposal: Proposal, *, repository=None) -> di
             ).encode()
         if cancelled() or time.monotonic() >= deadline:
             raise TimeoutError
-        with process(args) as child:
-            while True:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    error = "Execution timed out."
-                    break
-                try:
-                    output, _ = child.communicate(prompt, timeout=min(left, 0.5))
-                except subprocess.TimeoutExpired:
-                    prompt = None
-                    if queue.show(task["id"])["status"] != "running":
-                        break
-                    continue
-                error = "Provider failed or returned no answer."
-                if child.returncode == 0 and output.strip():
-                    result = output.decode(errors="replace").strip()
-                    error = None
-                break
+        result = run_provider(args, prompt, deadline, cancelled)
+        error = None if result else "Provider failed or returned no answer."
         if result and repository and scope["mode"] == "edit":
             answer, result = result, None
             error = "Repository validation failed."

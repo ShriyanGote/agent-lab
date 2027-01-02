@@ -105,7 +105,7 @@ class Gate:
         return explain(self.status)
 
 
-def _alive(pid: int) -> bool:
+def process_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -184,7 +184,7 @@ def builtin_profiles() -> dict[str, Profile]:
     }
 
 
-def _sha256(text: str) -> str:
+def sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -355,10 +355,10 @@ class Evaluations:
             return None
         # Validate again, so an edited row cannot bypass the allowlist.
         profile = Profile.model_validate_json(row["profile"])
-        digest = _sha256(json.dumps([row["profile"], row["image"]]))
+        digest = sha256(json.dumps([row["profile"], row["image"]]))
         return profile, row["image"], digest
 
-    def _request(self, request_id: str):
+    def request(self, request_id: str):
         with closing(self.queue._connect()) as db:
             row = db.execute(
                 "SELECT * FROM approvals WHERE id=?", (request_id,)
@@ -384,7 +384,7 @@ class Evaluations:
     def _status(saved) -> str:
         """Return the stored status, unless its own checks do not support it."""
         if saved["status"] == "running":
-            live = time.time() < saved["expires"] and _alive(saved["pid"])
+            live = time.time() < saved["expires"] and process_alive(saved["pid"])
             return "running" if live else "interrupted"
         if saved["status"] == "passed":
             return overall(json.loads(saved["checks"]))
@@ -396,7 +396,7 @@ class Evaluations:
         The row is claimed first, so an earlier pass stops counting while a new
         evaluation runs, and two evaluations of one request cannot overlap.
         """
-        row, scope, review = self._request(request_id)
+        row, scope, review = self.request(request_id)
         configured = self._profile(scope["registration"])
         if configured is None:
             raise ValueError("No validation profile is configured for this repository.")
@@ -416,7 +416,7 @@ class Evaluations:
                     request_id,
                     row["task_id"],
                     scope["base"],
-                    _sha256(review["patch"]),
+                    sha256(review["patch"]),
                     profile.name,
                     digest,
                     image,
@@ -514,7 +514,7 @@ class Evaluations:
 
     def result(self, request_id: str) -> dict:
         """Return the newest result, marked stale unless it matches the current edit."""
-        row, scope, review = self._request(request_id)
+        row, scope, review = self.request(request_id)
         configured = self._profile(scope["registration"])
         with closing(self.queue._connect()) as db:
             saved = self._newest(db, request_id)
@@ -533,7 +533,7 @@ class Evaluations:
         result["checks"] = json.loads(saved["checks"])
         result["affects_checks"] = json.loads(saved["affects_checks"])
         reason = None
-        if saved["patch_sha256"] != _sha256(review["patch"]):
+        if saved["patch_sha256"] != sha256(review["patch"]):
             reason = "The patch changed after this evaluation."
         elif saved["base"] != scope["base"]:
             reason = "The base commit changed after this evaluation."
@@ -548,14 +548,14 @@ class Evaluations:
 
     def gate(self, request_id: str) -> Gate:
         """Return the current evaluation identity for a branch decision."""
-        _, scope, review = self._request(request_id)
+        _, scope, review = self.request(request_id)
         configured = self._profile(scope["registration"])
         result = self.result(request_id)
         return Gate(
             result["status"],
             result.get("id"),
             scope["base"],
-            _sha256(review["patch"]),
+            sha256(review["patch"]),
             configured[2] if configured else None,
         )
 

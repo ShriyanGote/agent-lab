@@ -92,7 +92,7 @@ def test_passing_evaluation(edited, evaluations, sandbox):
     assert result["request_id"] == edited.rid
     assert edited.queue.show(result["task_id"])["status"] == "completed"
     assert result["base"] == head and result["image"] == IMAGE
-    assert result["patch_sha256"] == evaluation._sha256(review["patch"])
+    assert result["patch_sha256"] == evaluation.sha256(review["patch"])
     assert result["duration"] >= 0 and result["affects_checks"] == []
     assert [(c["name"], c["status"], c["exit_code"]) for c in result["checks"]] == [
         ("Tests", "passed", 0),

@@ -326,7 +326,7 @@ uv run agent-lab mcp
 
 The MCP server provides `get_usage`, `get_provider_health`, `recommend_agent`, `create_task`,
 `list_tasks`, `get_task`, `cancel_task`, `retry_task`, `preview_next_task`, `execute_task`,
-`test_approval`, `request_execution` and `get_evaluation`.
+`test_approval`, `request_execution`, `get_evaluation` and `get_ai_review`.
 The preview tool ranks the highest-priority pending task without changing its
 status. Responses are structured JSON. Quota responses contain provider names,
 plans, percentages and reset/check times; account email addresses and raw T3
@@ -406,6 +406,7 @@ layers, each depending only on the ones below it:
 | --- | --- | --- |
 | Orchestration | Persistent queue and task assignment | Queue and supervised text execution implemented |
 | Evaluation (`agent_lab.evaluation`) | Check completed repository edits in containers | Implemented |
+| AI review (`agent_lab.ai_review`) | Have a different provider review completed edits | Implemented |
 | Recommendation (`agent_lab.recommendation`) | Classify tasks and rank providers, without running anything | Implemented |
 | Providers | Read subscription quotas via T3 Code | Quotas implemented |
 | Models (`agent_lab.models`) | Validated data types shared by every layer | Implemented |
@@ -683,3 +684,59 @@ from it.
 - If Agent Lab is killed during a check, its container can keep running until the
   next evaluation removes it.
 - Evaluation never approves, retries, branches or merges.
+
+## Independent AI review
+
+A provider that did not write a patch can review it before you create a branch.
+The review is advice. It does not replace evaluation, your own review or typing
+`BRANCH`, and it cannot block a branch either.
+
+```bash
+uv run agent-lab review run REQUEST_ID          # Send the patch for review
+uv run agent-lab review show REQUEST_ID --json  # Read the latest result
+```
+
+`review run` needs a completed edit, still at its base commit. If the repository
+has an evaluation profile, run the evaluation first. A failed evaluation can still
+be reviewed, and the reviewer sees the results.
+
+Your original approval only covered the provider that wrote the patch. So
+`review run` shows which provider will review it, the files it will share and
+their size, and asks you to type `REVIEW`. It uses that provider's subscription
+quota. Both commands exit with status 0 only for a current approval. The result
+also appears in the `repo branch` prompt and the read-only `get_ai_review` MCP
+tool. MCP clients cannot start a review.
+
+### How a review works
+
+1. Agent Lab checks quota and health as it does for
+   [execution](#provider-verification), leaves out the provider that wrote the
+   patch and picks the best of the rest. If none is available, it explains why and
+   sends nothing.
+2. The reviewer gets the task, the diff, the approved files at the base commit and
+   the evaluation results. It does not get the author's summary of the change.
+3. It runs with the same restrictions as other tasks: text only, without tools or
+   access to your checkout.
+4. Its answer must match a strict format: a verdict, a summary, and findings with a
+   severity, file, explanation and suggested fix. Anything else is `invalid`.
+
+| Status | Meaning |
+| --- | --- |
+| `completed` | The verdict is `approve`, `request_changes` or `inconclusive` |
+| `timed_out`, `failed`, `invalid`, `interrupted` | There is no verdict. Run it again |
+| `stale` | The patch or base commit changed, or the repository was removed |
+| `running`, `not_reviewed` | There is no result yet |
+
+Only `approved: true` is an approval. An approval that lists a `critical` or `high`
+finding is recorded as `request_changes`. Each result stores the request ID, base
+commit, patch SHA-256, both providers and the evaluation the reviewer saw. The
+newest review counts, even if it failed after an earlier approval.
+
+### Limits
+
+- Only Claude and Codex can run, so if one is out of quota, the other's patches
+  cannot be reviewed until it resets.
+- Repository text is marked as untrusted data, but it could still mislead the
+  reviewer. Restricted execution limits the harm to a wrong review.
+- The reviewer only sees files in the approved scope, and runs nothing itself.
+- Agent Lab never revises, retries or merges because of a review.
