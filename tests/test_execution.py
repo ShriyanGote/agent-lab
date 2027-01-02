@@ -112,7 +112,9 @@ def test_elicit(ready, answer):
             raise RuntimeError
         return SimpleNamespace(action=answer, data=schema(approve=True))
 
-    response = asyncio.run(execute_task(tid, SimpleNamespace(elicit=elicit)))
+    params = SimpleNamespace(capabilities=SimpleNamespace(elicitation={}))
+    ctx = SimpleNamespace(elicit=elicit, session=SimpleNamespace(client_params=params))
+    response = asyncio.run(execute_task(tid, ctx))
     assert response["ok"] == (answer == "accept")
     assert q.show(tid)["status"] == ("completed" if answer == "accept" else "pending")
 
@@ -247,3 +249,51 @@ print(json.dumps(dict(accounts=[account])))
 
     asyncio.run(exercise())
     assert TaskQueue(db).show(task["id"])["result"] == "Test answer"
+
+
+@pytest.mark.parametrize(
+    "answer,code",
+    [
+        ("timeout", "approval_timeout"),
+        ("decline", "approval_declined"),
+        ("cancel", "approval_cancelled"),
+        ("denied", "approval_declined"),
+        ("malformed", "approval_invalid"),
+        ("error", "approval_error"),
+        ("rpc", "approval_rpc_error"),
+        ("missing", "approval_unsupported"),
+        ("accept", None),
+    ],
+)
+def test_probe_only(answer, code):
+    from mcp.shared.exceptions import McpError
+    from mcp.types import ErrorData
+
+    from agent_lab.mcp_server import test_approval
+
+    async def elicit(message, schema):
+        assert "test only" in message
+        if answer == "timeout":
+            raise TimeoutError
+        if answer == "error":
+            raise RuntimeError("private")
+        if answer in ("rpc", "missing"):
+            raise McpError(
+                ErrorData(
+                    code=-32601 if answer == "missing" else -32602, message="private"
+                )
+            )
+        if answer == "malformed":
+            return SimpleNamespace(action="accept", data=None)
+        return SimpleNamespace(
+            action="accept" if answer == "denied" else answer,
+            data=schema(approve=answer == "accept"),
+        )
+
+    params = SimpleNamespace(capabilities=SimpleNamespace(elicitation={}))
+    ctx = SimpleNamespace(elicit=elicit, session=SimpleNamespace(client_params=params))
+    result = asyncio.run(test_approval(ctx))
+    assert "private" not in str(result)
+    assert result["ok"] == (code is None)
+    if code:
+        assert result["error"]["code"] == code
