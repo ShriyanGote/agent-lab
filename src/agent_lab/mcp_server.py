@@ -11,6 +11,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, StrictBool
 
+from .approvals import Inbox
 from .execution import propose, run_approved
 from .recommendation import load_config, recommend
 from .t3 import UsageError, collect_usage
@@ -22,7 +23,7 @@ mcp = FastMCP(
     "agent-lab",
     instructions=(
         "Inspect provider quotas, rank providers for tasks, and manage the local "
-        "persistent task queue. Execution requires interactive confirmation."
+        "persistent task queue. Use request_execution for dashboard review."
     ),
 )
 
@@ -226,6 +227,25 @@ async def test_approval(ctx: Context) -> dict[str, Any]:
         ctx, "Agent Lab approval test only. No tasks will run or change."
     )
     return failure or {"ok": True, "message": "Test approval received. No task ran."}
+
+
+@mcp.tool()
+async def request_execution(task_id: str, timeout: int = 120) -> dict[str, Any]:
+    """Submit one pending task to the dashboard policy. May run if preauthorized.
+
+    Never resubmit a declined approval. Only submit when the user requests execution.
+    """
+    try:
+        queue = TaskQueue()
+        plan = await asyncio.to_thread(propose, queue, _task_id(task_id), timeout)
+        request = await asyncio.to_thread(Inbox(queue).submit, plan)
+        return {
+            "ok": True,
+            "request": request,
+            "message": "Check the Agent Lab dashboard.",
+        }
+    except (ValueError, TaskNotFoundError) as exc:
+        return _error("dispatch_blocked", str(exc))
 
 
 @mcp.tool()

@@ -152,7 +152,7 @@ is configured. Do not put secrets in descriptions. Results (up to 64,000
 characters) are local plaintext visible to clients with queue access. Treat
 agent output as untrusted. Use a trusted host, CLI installation and MCP client.
 
-For T3, restart the agent session and ask it to call `execute_task` with a
+For native in-chat confirmations, restart the agent session and ask it to call `execute_task` with a
 specific pending task ID. The MCP client must support interactive form
 elicitation and show it to a human. A missing or declined response blocks the
 launch. There is no model-supplied approval parameter. If forms are unavailable,
@@ -188,6 +188,77 @@ results. Client disconnects may leave an approved worker running.
   A hard host crash can leave an active_runs marker. Never blindly requeue it.
   Verify the worker stopped and inspect the outcome before manual recovery.
 
+## Phone approvals and supervised mode
+
+Use `request_execution(task_id)` from T3 when in-chat approval forms do not work.
+The tool creates a persistent request for a specific pending task, provider,
+attempt and timeout. It does not grant approval. You can close T3 and return later.
+The Mac needs to stay awake and connected to serve the inbox and run jobs.
+Use the same database and trusted CLI paths for the MCP server and dashboard.
+
+### Start on the Mac
+
+For local review, run `uv run agent-lab dashboard` in a private Terminal window
+and open http://127.0.0.1:8787 there. For your phone, use this alternative.
+Check `tailscale serve status` first. Keep T3 on port 443 and pick an unused
+HTTPS port for Agent Lab. Only use Serve on your private tailnet, never Funnel.
+
+```bash
+tailscale serve --bg --https=8443 http://127.0.0.1:8787
+# Replace the example with the exact HTTPS origin printed above, no trailing slash
+uv run agent-lab dashboard --origin https://machine.example.ts.net:8443
+```
+
+Open that HTTPS origin in Safari with Tailscale connected. Paste the dashboard
+key from the Mac directly into the page. Never send it through chat, a URL,
+a screenshot or a shared terminal. Startup generates a fresh random bearer key.
+It stays in the browser tab's session storage until locked or closed. Restart
+the dashboard to invalidate all keys. Approvals stay in the SQLite database.
+To stop sharing, press Ctrl+C and run `tailscale serve --https=8443 off`.
+Serve persists across reboots. Remove this route when retiring the dashboard.
+
+### Request and decide
+
+1. Restart T3's agent session after updating. Confirm `request_execution` is listed.
+2. Try “Use Agent Lab to create a task called Explain cache eviction. Call
+   request_execution for that new ID once. Stop and tell me the request ID.”
+3. Open the dashboard. Check the complete task and destination. Approve once
+   to send its description to the provider, or reject to cancel the task.
+   The inbox updates every five seconds. Use `get_task` in T3 for the stored result.
+4. Requests expire after 24 hours. Approval is single-use for up to two minutes
+   including routing checks. A change in provider or task invalidates that decision.
+   If blocked or expired, verify the task is pending and request again.
+   A crash during processing can strand a processing record. Verify the child
+   stopped and inspect its result before manual recovery. Never blindly replay it.
+
+The separate `execute_task` tool still uses an interactive form. If the client
+cancels it, nothing runs. Do not use `task next` to preview or request work.
+No approval endpoint or key is provided through MCP.
+
+### Optional automatic allowance
+
+Default is zero. Append `--auto-limit 3` when starting the dashboard to
+preauthorize up to three short text requests per UTC day (maximum 20).
+This applies to **all clients sharing this queue**, only for new
+`request_execution` submissions after startup, never bare queued tasks.
+The count persists across restarts and includes blocked automatic attempts.
+Each request must be under two minutes old, on its first attempt, with a timeout
+of at most 120s. Single-line questions starting with Explain, Compare, Define,
+Describe, Research, What is or How does must also pass a conservative text filter.
+Other requests need manual approval. This heuristic cannot recognize all
+sensitive data. Leave the limit at zero for confidential work. A task count
+does not enforce a dollar or token limit. Check subscription billing settings.
+
+Both paths retain the restricted text executor. No repository writes, shell
+access, deployment or purchase capability is added by the dashboard. The
+filter never grants more tools. Requests and history contain plaintext task
+descriptions. The dashboard binds to IPv4 loopback and checks the configured
+host, Origin and bearer token. Limit tailnet access to trusted devices.
+This is a separate approval path from MCP, not protection against another
+process with access to the same OS account, browser session, code or SQLite file.
+Keep T3 in supervised mode and never grant an untrusted agent shell access to
+this service or its database.
+
 ## Local MCP server
 
 The project includes a local MCP server built with the official Python MCP SDK
@@ -203,7 +274,8 @@ uv run agent-lab mcp
 ```
 
 The MCP server provides `get_usage`, `recommend_agent`, `create_task`,
-`list_tasks`, `get_task`, `cancel_task`, `retry_task`, `preview_next_task`, and `execute_task`.
+`list_tasks`, `get_task`, `cancel_task`, `retry_task`, `preview_next_task`, `execute_task`,
+`test_approval`, and `request_execution`.
 The preview tool ranks the highest-priority pending task without changing its
 status. Responses are structured JSON. Quota responses contain provider names,
 plans, percentages and reset/check times; account email addresses and raw T3
