@@ -1,0 +1,25 @@
+# Runs the same commands as .github/workflows/ci.yml.
+# CI has no type checker, so type checking is reported as skipped.
+name = "agent-lab"
+timeout = 600
+required = ["lint", "format", "tests"]
+# The test suite runs small fake provider CLIs from its temporary directory.
+executable_tmp = true
+
+[[checks]]
+name = "Lint"
+kind = "lint"
+command = ["uv", "run", "ruff", "check", "."]
+timeout = 60
+
+[[checks]]
+name = "Formatting"
+kind = "format"
+command = ["uv", "run", "ruff", "format", "--check", "."]
+timeout = 60
+
+[[checks]]
+name = "Tests"
+kind = "tests"
+command = ["uv", "run", "pytest"]
+timeout = 300

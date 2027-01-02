@@ -2,16 +2,25 @@
 
 import ast
 import json
+import os
+import selectors
 import shutil
 import subprocess
 import tempfile
 import time
 import tomllib
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from .repositories import MAX_BYTES, git, writable_files
+
+MAX_OUTPUT = 5_000_000  # Stop a check that prints more than this.
+KEPT_OUTPUT = 16_000
+EXPIRES_LABEL = "agent-lab.expires"
+_PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY")
+PROXY_VARIABLES = (*_PROXIES, *map(str.lower, _PROXIES))
 
 
 @contextmanager
@@ -143,56 +152,141 @@ def apply_edits(work, scope, response, deadline):
     }
 
 
-def run_tests(work, image, deadline, cancelled):
-    """Run the owner's pinned pytest image with no network or host write access."""
+def container_copy(work, src):
+    """Copy a checkout without Git data, readable by the unprivileged user."""
+    shutil.copytree(work, src, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    for path in [src, *src.rglob("*")]:
+        if not path.is_symlink():
+            path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o100 else 0o644)
+
+
+def sandbox_args(name, src, image, command, executable_tmp=False, expires=0):
+    """Container options shared by every check: no network or host write access."""
+    # Docker mounts tmpfs as noexec unless told otherwise.
+    execute = "exec" if executable_tmp else "noexec"
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--init",  # Reap orphans, which would otherwise use up the process limit.
+        "--name",
+        name,
+        # Lets a later evaluation remove the container if this process is killed.
+        f"--label={EXPIRES_LABEL}={int(expires)}",
+        "--log-driver=none",
+        "--pull=never",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user=65534:65534",
+        "--read-only",
+        "--pids-limit=128",
+        "--memory=1g",
+        "--memory-swap=1g",
+        "--cpus=1",
+        f"--tmpfs=/tmp:rw,{execute},nosuid,size=128m",
+        "--workdir=/project",
+        "--mount",
+        f"type=bind,src={src},dst=/project,readonly",
+        "--env=PYTHONPATH=/project/src:/project",
+        # The Docker client otherwise adds its own proxy settings, which can hold
+        # credentials.
+        *(f"--env={name}=" for name in PROXY_VARIABLES),
+        f"--entrypoint={command[0]}",
+        image,
+        *command[1:],
+    ]
+
+
+def remove_container(name):
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=10)
+
+
+def remove_expired_containers():
+    """Remove containers left running by an Agent Lab process that was killed."""
+    listing = ["docker", "ps", "-a", "--filter", f"label={EXPIRES_LABEL}", "--format"]
+    listing.append('{{.ID}} {{.Label "' + EXPIRES_LABEL + '"}}')
+    with suppress(OSError, subprocess.SubprocessError):
+        found = subprocess.run(listing, capture_output=True, text=True, timeout=10)
+        for line in found.stdout.splitlines():
+            container, _, expires = line.partition(" ")
+            if expires.isdigit() and int(expires) < time.time():
+                remove_container(container)
+
+
+def image_available(image):
+    """Whether Docker has exactly this image ID, not a tag that resolves to it."""
+    inspect = ["docker", "image", "inspect", "--format", "{{.Id}}", image]
+    try:
+        found = subprocess.run(inspect, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return found.returncode == 0 and found.stdout.strip() == image
+
+
+@dataclass(frozen=True)
+class SandboxRun:
+    exit_code: int | None  # None if it was stopped
+    output: bytes  # Only the end of stdout and stderr
+    stopped: str | None = None
+
+
+def run_sandboxed(
+    src, image, command, deadline, cancelled, *, executable_tmp=False
+) -> SandboxRun:
+    """Run one command in a container, keeping a bounded amount of its output."""
     name = "agent-lab-" + uuid4().hex
-    with tempfile.TemporaryDirectory() as temp:
-        src = Path(temp) / "src"
-        shutil.copytree(work, src, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        args = [
-            "docker",
-            "run",
-            "--rm",
-            "--name",
-            name,
-            "--pull=never",
-            "--network=none",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "--user=65534:65534",
-            "--read-only",
-            "--pids-limit=128",
-            "--memory=1g",
-            "--cpus=1",
-            "--tmpfs=/tmp:rw,noexec,nosuid,size=128m",
-            "--workdir=/project",
-            "--mount",
-            f"type=bind,src={src},dst=/project,readonly",
-            "--env=PYTHONPATH=/project/src:/project",
-            "--entrypoint=python",
-            image,
-            "-B",
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-        ]
-        if cancelled() or time.monotonic() >= deadline:
-            raise TimeoutError
-        with subprocess.Popen(
+    expires = time.time() + max(0, deadline - time.monotonic()) + 30
+    args = sandbox_args(name, src, image, command, executable_tmp, expires)
+    tail, total, stopped = b"", 0, None
+    with (
+        subprocess.Popen(
             args,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             start_new_session=True,
-        ) as proc:
-            while proc.poll() is None:
-                if cancelled() or time.monotonic() >= deadline:
-                    proc.kill()
-                    subprocess.run(
-                        ["docker", "rm", "-f", name], capture_output=True, timeout=10
-                    )
-                    raise TimeoutError
-                time.sleep(0.15)
-            return proc.returncode == 0
+        ) as proc,
+        selectors.DefaultSelector() as selector,
+    ):
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        reading = True
+        try:
+            while reading or proc.poll() is None:
+                if cancelled():
+                    stopped = "cancelled"
+                elif time.monotonic() >= deadline:
+                    stopped = "timeout"
+                elif total > MAX_OUTPUT:
+                    stopped = "output"
+                if stopped:
+                    break
+                if not reading:
+                    time.sleep(0.05)
+                elif selector.select(0.15):
+                    block = os.read(proc.stdout.fileno(), 65536)
+                    reading = bool(block)
+                    total += len(block)
+                    tail = (tail + block)[-KEPT_OUTPUT:]
+        finally:
+            if proc.poll() is None:
+                # Stopping the client alone would leave the container running.
+                proc.kill()
+                remove_container(name)
+        code = None if stopped else proc.returncode
+    return SandboxRun(code, tail, stopped)
+
+
+def run_tests(work, image, deadline, cancelled):
+    """Run the owner's pinned pytest image with no network or host write access."""
+    with tempfile.TemporaryDirectory() as temp:
+        src = Path(temp) / "src"
+        container_copy(work, src)
+        command = ["python", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        if cancelled() or time.monotonic() >= deadline:
+            raise TimeoutError
+        run = run_sandboxed(src, image, command, deadline, cancelled)
+        if run.stopped in ("cancelled", "timeout"):
+            raise TimeoutError
+        return run.exit_code == 0

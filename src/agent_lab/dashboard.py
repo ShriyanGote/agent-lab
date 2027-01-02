@@ -18,6 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from .approvals import Inbox
+from .evaluation import EvaluationCancelled, Evaluations
 from .tasks import TaskQueue
 
 PORT = 8787
@@ -38,6 +39,7 @@ def create_app(queue: TaskQueue, token: str, origin: str = LOCAL, auto_limit: in
     if len(token) < 24 or not token.isascii() or not 0 <= auto_limit <= 20:
         raise ValueError("Invalid dashboard credentials or daily allowance.")
     inbox = Inbox(queue)
+    evaluations = Evaluations(queue)
     host = urlsplit(valid_origin(origin)).netloc
     page = files("agent_lab").joinpath("dashboard.html").read_text(encoding="utf-8")
 
@@ -55,13 +57,32 @@ def create_app(queue: TaskQueue, token: str, origin: str = LOCAL, auto_limit: in
                     logging.error("Dashboard worker error: %s", type(exc).__name__)
                 stop.wait(1)
 
-        worker = threading.Thread(target=work, name="approval-worker")
-        worker.start()
+        def evaluate():
+            # Separate from approvals, which expire while a long check runs.
+            attempted = set()
+            while not stop.wait(1):
+                try:
+                    for rid in evaluations.waiting(started):
+                        if rid not in attempted and not stop.is_set():
+                            attempted.add(rid)
+                            evaluations.evaluate(rid, stop.is_set)
+                except EvaluationCancelled:
+                    return
+                except Exception as exc:
+                    logging.error("Evaluation error: %s", type(exc).__name__)
+
+        workers = [
+            threading.Thread(target=work, name="approval-worker"),
+            threading.Thread(target=evaluate, name="evaluation-worker"),
+        ]
+        for worker in workers:
+            worker.start()
         try:
             yield
         finally:
             stop.set()
-            worker.join()
+            for worker in workers:
+                worker.join()
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
 
@@ -103,7 +124,19 @@ def create_app(queue: TaskQueue, token: str, origin: str = LOCAL, auto_limit: in
 
     @app.get("/requests")
     def requests():
-        return {**inbox.snapshot(), "limit": auto_limit}
+        data = inbox.snapshot()
+        for item in data["items"]:
+            if item["scope"] and item["state"] == "completed":
+                if result := evaluations.brief(item["id"]):
+                    item["evaluation"] = result
+        return {**data, "limit": auto_limit}
+
+    @app.get("/evaluations/{rid}")
+    def evaluation(rid: UUID):
+        try:
+            return evaluations.result(str(rid))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
 
     @app.get("/reviews/{rid}")
     def review(rid: UUID):

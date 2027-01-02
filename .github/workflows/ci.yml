@@ -35,3 +35,25 @@ jobs:
         run: uv run ruff format --check .
       - name: Test
         run: uv run pytest
+
+  evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_LOCKED: "1"
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build evaluation image
+        run: docker build -f docker/evaluation.Dockerfile -t agent-lab-evaluation .
+      - name: Test evaluation in containers
+        run: |
+          AGENT_LAB_EVAL_IMAGE="$(docker image inspect --format '{{.Id}}' agent-lab-evaluation)"
+          export AGENT_LAB_EVAL_IMAGE
+          uv run pytest tests/test_evaluation_docker.py
