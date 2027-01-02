@@ -326,7 +326,8 @@ uv run agent-lab mcp
 
 The MCP server provides `get_usage`, `get_provider_health`, `recommend_agent`, `create_task`,
 `list_tasks`, `get_task`, `cancel_task`, `retry_task`, `preview_next_task`, `execute_task`,
-`test_approval`, `request_execution` and `get_evaluation`.
+`test_approval`, `request_execution`, `list_repositories`, `request_repository_task`,
+`get_repository_review` and `get_evaluation`.
 The preview tool ranks the highest-priority pending task without changing its
 status. Responses are structured JSON. Quota responses contain provider names,
 plans, percentages and reset/check times; account email addresses and raw T3
