@@ -12,6 +12,7 @@ from agent_lab.approvals import Inbox, routine
 from agent_lab.dashboard import create_app, valid_origin
 from agent_lab.mcp_server import request_execution
 from agent_lab.models import ProviderQuota
+from agent_lab.providers import Verification
 from agent_lab.tasks import TaskQueue
 
 ORIGIN = "https://laptop.example.ts.net:8443"
@@ -31,7 +32,8 @@ def inbox(tmp_path, monkeypatch):
         session_resets_at=None,
         weekly_resets_at=execution.now() + timedelta(days=4),
     )
-    monkeypatch.setattr(execution, "available", lambda: [quota])
+    result = Verification("Codex", None, quota)
+    monkeypatch.setattr(execution, "verify_providers", lambda _: [result])
     monkeypatch.setattr(
         execution,
         "command",
@@ -141,7 +143,7 @@ def test_expired(inbox):
 def test_no_verified_quota_after_approval(inbox, monkeypatch):
     row = submit(inbox)
     inbox.decide(row["id"], True)
-    monkeypatch.setattr(execution, "available", lambda: [])
+    monkeypatch.setattr(execution, "verify_providers", lambda _: [])
     assert inbox.work_once(0, 0)
     assert inbox.queue.show(row["task_id"])["status"] == "pending"
     assert inbox.snapshot()["items"][0]["state"] == "blocked"
@@ -205,8 +207,10 @@ def test_opt_in_execution_and_manual_overflow(inbox):
 def test_routing_change_invalidates_decision(inbox, monkeypatch):
     row = submit(inbox)
     inbox.decide(row["id"], True)
-    quota = execution.available()[0].model_copy(update={"provider_name": "Claude"})
-    monkeypatch.setattr(execution, "available", lambda: [quota])
+    quota = execution.verify_providers(None)[0].quota
+    quota = quota.model_copy(update={"provider_name": "Claude"})
+    result = Verification("Claude", None, quota)
+    monkeypatch.setattr(execution, "verify_providers", lambda _: [result])
     assert inbox.work_once(0, 0)
     assert inbox.snapshot()["items"][0]["state"] == "blocked"
     assert inbox.queue.show(row["task_id"])["status"] == "pending"

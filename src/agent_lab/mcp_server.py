@@ -10,10 +10,12 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.shared.exceptions import McpError
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, StrictBool
 
 from .approvals import Inbox
-from .execution import propose, run_approved
+from .execution import propose, provider_health, run_approved
+from .providers import VerificationError
 from .recommendation import load_config, recommend
 from .repositories import Registry
 from .t3 import UsageError, collect_usage
@@ -32,6 +34,13 @@ mcp = FastMCP(
 
 def _error(code: str, message: str) -> dict[str, Any]:
     return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def _blocked(code: str, error: Exception) -> dict[str, Any]:
+    response = _error(code, str(error))
+    if isinstance(error, VerificationError):
+        response["error"]["providers"] = [r.report() for r in error.results]
+    return response
 
 
 def _task_id(value: str) -> str:
@@ -74,6 +83,22 @@ def get_usage() -> dict[str, Any]:
     except Exception as error:
         logger.warning("get_usage failed (%s)", type(error).__name__)
         return _error("usage_unavailable", "Could not read provider usage.")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_provider_health() -> dict[str, Any]:
+    """Check which providers can execute tasks now, with reasons and next steps.
+
+    Read-only. Sends no prompt and never changes the queue.
+    """
+    try:
+        results = await asyncio.to_thread(provider_health)
+        return {"ok": True, "providers": [r.report() for r in results]}
+    except ValueError as error:
+        return _error("invalid_config", str(error))
+    except Exception as error:
+        logger.warning("get_provider_health failed (%s)", type(error).__name__)
+        return _error("health_unavailable", "Could not check providers.")
 
 
 @mcp.tool()
@@ -265,7 +290,7 @@ async def request_repository_task(
         item["scope"] = scope
         return {"ok": True, "request": item}
     except (ValueError, TaskNotFoundError, TimeoutError) as exc:
-        return _error("repository_blocked", str(exc))
+        return _blocked("repository_blocked", exc)
 
 
 @mcp.tool()
@@ -293,7 +318,7 @@ async def request_execution(task_id: str, timeout: int = 120) -> dict[str, Any]:
             "message": "Check the Agent Lab dashboard.",
         }
     except (ValueError, TaskNotFoundError) as exc:
-        return _error("dispatch_blocked", str(exc))
+        return _blocked("dispatch_blocked", exc)
 
 
 @mcp.tool()
@@ -310,7 +335,7 @@ async def execute_task(
         task = await asyncio.to_thread(run_approved, queue, proposal)
         return {"ok": task["status"] == "completed", "task": task}
     except (ValueError, TaskNotFoundError) as exc:
-        return _error("dispatch_blocked", str(exc))
+        return _blocked("dispatch_blocked", exc)
 
 
 def run_stdio() -> None:

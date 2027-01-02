@@ -20,6 +20,7 @@ def project(tmp_path, monkeypatch):
     from datetime import timedelta
 
     from agent_lab.models import ProviderQuota
+    from agent_lab.providers import Verification
 
     monkeypatch.setenv("AGENT_LAB_DB_PATH", str(tmp_path / "queue"))
     quota = ProviderQuota(
@@ -31,7 +32,8 @@ def project(tmp_path, monkeypatch):
         session_resets_at=None,
         weekly_resets_at=execution.now() + timedelta(days=4),
     )
-    monkeypatch.setattr(execution, "available", lambda: [quota])
+    result = Verification("Codex", None, quota)
+    monkeypatch.setattr(execution, "verify_providers", lambda _: [result])
     root = tmp_path / "test repo"
     root.mkdir()
     git(root, "init")

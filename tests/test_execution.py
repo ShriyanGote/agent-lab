@@ -26,10 +26,14 @@ def quota(name="Codex"):
     )
 
 
+def verified(name="Codex"):
+    return p.Verification(name, None, quota(name))
+
+
 @pytest.fixture
 def ready(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_LAB_DB_PATH", str(tmp_path / "queue"))
-    monkeypatch.setattr(ex, "available", lambda: [quota()])
+    monkeypatch.setattr(ex, "verify_providers", lambda _: [verified()])
     monkeypatch.setattr(
         ex,
         "command",
@@ -66,8 +70,8 @@ def test_retry_invalidates_approval(ready):
 def test_recheck(ready, monkeypatch):
     q, tid = ready
     plan = ex.propose(q, tid)
-    for quotas in ([], [quota("Claude")]):
-        monkeypatch.setattr(ex, "available", lambda qs=quotas: qs)
+    for results in ([], [verified("Claude")]):
+        monkeypatch.setattr(ex, "verify_providers", lambda _, r=results: r)
         with pytest.raises(ValueError):
             ex.run_approved(q, plan)
     assert q.show(tid)["status"] == "pending"
@@ -131,7 +135,7 @@ def test_elicit(ready, answer):
     ],
 )
 def test_unknown_and_expired(change):
-    assert not p.usable(quota().model_copy(update=change))
+    assert p.rejection(quota().model_copy(update=change))
 
 
 def test_refresh(monkeypatch):
@@ -167,7 +171,7 @@ def test_refresh(monkeypatch):
         monkeypatch.setattr(
             p, "read_json", lambda _, responses=replies: next(responses)
         )
-        assert len(p.available()) == expected
+        assert sum(r.verified for r in p.verify_providers()) == expected
 
 
 def test_live_protocol(tmp_path, monkeypatch):

@@ -102,6 +102,11 @@ documentation = 90
 Tables are merged with the defaults, while lists such as keywords are replaced.
 Weights are relative and need not add up to 100.
 
+The `--config` option applies to one `recommend` run. To use a file everywhere,
+including the MCP server, dashboard and execution, set `AGENT_LAB_CONFIG` to its
+path. Use the same value for the MCP server and the dashboard, as different
+settings can change routing after approval and block the run.
+
 ## Persistent task queue
 
 Tasks are stored locally in SQLite at `~/.agent-lab/tasks.sqlite3`. Set
@@ -168,8 +173,9 @@ results. Client disconnects may leave an approved worker running.
   Codex uses its local app-server account and rate-limit RPCs for a fresh reading.
   Claude uses a matching claude.ai login and T3 account. T3 only exposes cached
   limits, so we poll again after one second for a newer reading and skip Claude
-  if still stale. Refresh usage in T3 if necessary. Dispatch rejects readings
-  ten minutes old, future checks, expired resets, unknown or depleted windows.
+  if still stale. Dispatch rejects readings at least ten minutes old by default,
+  future checks, expired resets, unknown or depleted windows.
+  See [Provider verification](#provider-verification).
   A full unused session can omit its reset. Antigravity remains preview-only.
   Advisory rankings can therefore differ from execution. Probes cannot guarantee
   successful inference. Unsupported CLI versions are skipped.
@@ -187,6 +193,51 @@ results. Client disconnects may leave an approved worker running.
   the local process group. Remote processing may already have consumed quota.
   A hard host crash can leave an active_runs marker. Never blindly requeue it.
   Verify the worker stopped and inspect the outcome before manual recovery.
+
+### Provider verification
+
+Call the read-only `get_provider_health` MCP tool to check whether Claude and
+Codex can run tasks now. It sends no prompt and leaves the queue unchanged.
+Antigravity is not listed because it cannot execute tasks.
+
+Each provider has `verified`, `reason`, `message`, `action` and `quota` fields.
+If none can be verified, `repository_blocked` and `dispatch_blocked` errors
+include the same details under `providers`, and the task stays pending. Account
+emails and raw CLI output are never included.
+
+| Reason | Meaning |
+| --- | --- |
+| `cli_missing` | The provider CLI is not on the PATH |
+| `unsupported_cli` | The CLI lacks the flags needed for restricted runs |
+| `not_signed_in` | A provider sign-in could not be confirmed |
+| `subscription_required` | The CLI uses an API key or other non-subscription sign-in |
+| `t3_unavailable` | T3 could not be read, or it reported a failed reading |
+| `account_mismatch` | T3 does not list exactly one account matching the CLI sign-in |
+| `quota_stale` | The reading is too old |
+| `quota_window_ended` | A window has reset since the reading |
+| `quota_exhausted` | A session or weekly limit is used up |
+| `quota_unverified` | Quota data is missing, incomplete or dated in the future |
+| `probe_timeout` | A check took too long |
+| `probe_failed` | A check failed or returned unexpected data |
+
+Execution needs quota data under 10 minutes old, while recommendations only
+warn after 60 minutes. A provider can therefore rank first but be blocked. To
+change the execution limit, set this in the file named by `AGENT_LAB_CONFIG`,
+then restart the MCP server and dashboard:
+
+```toml
+[freshness]
+execution_max_age_minutes = 30
+```
+
+The maximum is 60. A higher value accepts older readings, so a run is more
+likely to start after the quota has been used up elsewhere.
+
+Agent Lab cannot refresh Claude's reading itself. `t3 usage limits` only returns
+cached data and, according to the
+[T3 Code usage docs](https://t3.codes/docs/usage), never refreshes providers.
+Check **Usage > Limits** in T3 Code and retry once the reading is newer. Codex is
+read live from its CLI, so it does not depend on the T3 cache.
 
 ## Phone approvals and supervised mode
 
@@ -273,7 +324,7 @@ uv sync
 uv run agent-lab mcp
 ```
 
-The MCP server provides `get_usage`, `recommend_agent`, `create_task`,
+The MCP server provides `get_usage`, `get_provider_health`, `recommend_agent`, `create_task`,
 `list_tasks`, `get_task`, `cancel_task`, `retry_task`, `preview_next_task`, `execute_task`,
 `test_approval`, and `request_execution`.
 The preview tool ranks the highest-priority pending task without changing its
