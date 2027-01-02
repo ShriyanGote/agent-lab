@@ -21,6 +21,7 @@ EXPECTED_TOOLS = {
     "retry_task",
     "preview_next_task",
     "execute_task",
+    "test_approval",
 }
 
 
@@ -63,6 +64,8 @@ def test_stdio_client_exercises_all_tools_and_preserves_queue(tmp_path):
                 tools = await client.list_tools()
                 assert {tool.name for tool in tools.tools} == EXPECTED_TOOLS
 
+                check = (await client.call_tool("test_approval")).structuredContent
+                assert check["error"]["code"] == "approval_unsupported"
                 usage = (await client.call_tool("get_usage")).structuredContent
                 assert usage["ok"] is True
                 assert len(usage["quotas"]) == 3

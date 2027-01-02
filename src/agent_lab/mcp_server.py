@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, StrictBool
 
 from .execution import propose, run_approved
@@ -182,6 +183,51 @@ class Approval(BaseModel):
     approve: StrictBool
 
 
+async def _confirm(ctx: Context, message: str) -> dict[str, Any] | None:
+    """Only an explicit accepted true response grants this single request."""
+    try:
+        params = ctx.session.client_params
+        capability = params.capabilities.elicitation if params else None
+        # An empty capability object means legacy form support.
+        if capability is None or (
+            getattr(capability, "url", None) is not None
+            and getattr(capability, "form", None) is None
+        ):
+            return _error("approval_unsupported", "Client did not advertise MCP forms.")
+        async with asyncio.timeout(120):
+            reply = await ctx.elicit(message=message, schema=Approval)
+        if reply.action == "cancel":
+            return _error(
+                "approval_cancelled", "Client cancelled the approval request."
+            )
+        if reply.action == "decline":
+            return _error("approval_declined", "Client returned decline.")
+        if reply.action != "accept" or reply.data is None:
+            return _error("approval_invalid", "Missing valid approval response.")
+        if reply.data.approve is not True:
+            return _error("approval_declined", "Approval was not checked.")
+    except TimeoutError:
+        return _error("approval_timeout", "Approval request timed out.")
+    except McpError as exc:
+        code = exc.error.code
+        if code == -32601:
+            return _error("approval_unsupported", "Client rejected elicitation method.")
+        return _error("approval_rpc_error", f"Approval RPC returned code {code}.")
+    except Exception as exc:
+        # Do not disclose prompts, account data or arbitrary transport messages.
+        return _error("approval_error", f"Approval failed ({type(exc).__name__}).")
+    return None
+
+
+@mcp.tool()
+async def test_approval(ctx: Context) -> dict[str, Any]:
+    """Test the client approval form. Never reads the queue or runs an agent."""
+    failure = await _confirm(
+        ctx, "Agent Lab approval test only. No tasks will run or change."
+    )
+    return failure or {"ok": True, "message": "Test approval received. No task ran."}
+
+
 @mcp.tool()
 async def execute_task(
     task_id: str, ctx: Context, timeout: int = 120
@@ -190,17 +236,9 @@ async def execute_task(
     try:
         queue = TaskQueue()
         proposal = await asyncio.to_thread(propose, queue, _task_id(task_id), timeout)
-        try:
-            async with asyncio.timeout(120):
-                reply = await ctx.elicit(message=proposal.message(), schema=Approval)
-            approved = reply.action == "accept" and reply.data.approve is True
-        except Exception:
-            approved = False
-        if not approved:
-            return _error(
-                "approval_required",
-                "No approval. Use agent-lab execute ID in Terminal.",
-            )
+        failure = await _confirm(ctx, proposal.message())
+        if failure:
+            return failure
         task = await asyncio.to_thread(run_approved, queue, proposal)
         return {"ok": task["status"] == "completed", "task": task}
     except (ValueError, TaskNotFoundError) as exc:
