@@ -407,3 +407,43 @@ uv run pytest            # Run tests
 uv run ruff check .      # Lint
 uv run ruff format .     # Format
 ```
+
+## Repository tasks
+
+Restart the dashboard and T3 after upgrading. Register only trusted local Git
+projects. Start with one file in a personal repository, for example from the
+Agent Lab checkout.
+
+```sh
+uv run agent-lab repo add agent-lab . --allow README.md --edit
+uv run agent-lab repo list
+```
+
+Omit `--edit` for read-only access. Repeat `--allow` for other files or
+directories. Remove access with `uv run agent-lab repo remove agent-lab`.
+Check file contents for secrets first. Filename filters cannot detect all
+sensitive data. Requests, results and patches are stored locally in plaintext.
+
+1. Use `list_repositories` and `create_task` in T3.
+2. Call `request_repository_task` with the task ID, repository alias,
+   `files=["README.md"]` and `mode="read"` or `mode="edit"`. Save the request ID.
+3. Check the provider, commit, paths and mode on the dashboard. Both modes
+   require manual approval even with a daily allowance. Only selected committed
+   text files (up to 12 files and 96,000 bytes) go into the provider prompt.
+   Local staged and unstaged content stays out of the prompt.
+4. Read the answer with `get_task`. For edits, open **View changes** or use
+   `get_repository_review` with the request ID. Agent Lab applies exact
+   replacements in a temporary detached worktree, checks the diff and parses
+   changed Python, JSON and TOML files. The temporary checkout is discarded.
+5. To keep a successful edit, run `uv run agent-lab repo branch REQUEST_ID`
+   in Terminal. Review the patch again and type `BRANCH` to create a local
+   `agent-lab/REQUEST_ID` branch. Your current checkout and index stay in place.
+   Push and open a PR separately if desired. If HEAD or registration changes,
+   request a fresh review.
+
+Project tests are optional. To run pytest on edits, register with
+`--image sha256:...` using the full ID of a trusted local Docker image
+containing Python, pytest and all project dependencies. The container sees the
+entire committed project with edits, excluding Git metadata, mounted read-only.
+It has no network and shares the task deadline. Failed or unavailable configured
+tests block branch creation. Without an image, only static checks run.

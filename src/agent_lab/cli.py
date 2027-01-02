@@ -6,6 +6,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import repositories
 from .models import ProviderQuota
 from .recommendation import ConfigError, Recommendation, load_config, recommend
 from .t3 import UsageError, collect_usage
@@ -163,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser = argparse.ArgumentParser(prog="agent-lab")
     commands = parser.add_subparsers(dest="command", required=True)
+    repositories.configure(commands)
     commands.add_parser("usage", parents=[common], help="Show remaining quotas")
     commands.add_parser("mcp", help="Run the local MCP server over stdio")
     recommendation = commands.add_parser(
@@ -209,6 +211,9 @@ def main(argv: list[str] | None = None) -> int:
     execute.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args(argv)
     try:
+        if args.command == "repo":
+            repositories.run_cli(args)
+            return 0
         if args.command == "dashboard":
             from .dashboard import serve
 
@@ -247,6 +252,12 @@ def main(argv: list[str] | None = None) -> int:
             run_stdio()
             return 0
         return _run_task(args)
-    except (ConfigError, UsageError, TaskNotFoundError, ValueError) as error:
+    except (
+        TimeoutError,
+        ConfigError,
+        UsageError,
+        TaskNotFoundError,
+        ValueError,
+    ) as error:
         print(f"agent-lab: {error}", file=sys.stderr)
         return 1
