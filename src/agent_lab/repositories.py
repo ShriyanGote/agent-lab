@@ -441,6 +441,7 @@ def run_cli(args):
     import sys
 
     from .approvals import Inbox
+    from .evaluation import Evaluations, describe
 
     queue = TaskQueue()
     registry = Registry(queue)
@@ -471,6 +472,7 @@ def run_cli(args):
                 return False
             print(json.dumps(scope, indent=2))
             print(review["checks"], review["tests"])
+            print(describe(Evaluations(queue).result(args.request_id)))
             for line in review["patch"].split("\n"):
                 print(ascii(line)[1:-1])
             return input(f"Create {ref} locally? Type BRANCH: ") == "BRANCH"

@@ -326,7 +326,7 @@ uv run agent-lab mcp
 
 The MCP server provides `get_usage`, `get_provider_health`, `recommend_agent`, `create_task`,
 `list_tasks`, `get_task`, `cancel_task`, `retry_task`, `preview_next_task`, `execute_task`,
-`test_approval`, and `request_execution`.
+`test_approval`, `request_execution` and `get_evaluation`.
 The preview tool ranks the highest-priority pending task without changing its
 status. Responses are structured JSON. Quota responses contain provider names,
 plans, percentages and reset/check times; account email addresses and raw T3
@@ -405,6 +405,7 @@ layers, each depending only on the ones below it:
 | Layer | Responsibility | Status |
 | --- | --- | --- |
 | Orchestration | Persistent queue and task assignment | Queue and supervised text execution implemented |
+| Evaluation (`agent_lab.evaluation`) | Check completed repository edits in containers | Implemented |
 | Recommendation (`agent_lab.recommendation`) | Classify tasks and rank providers, without running anything | Implemented |
 | Providers | Read subscription quotas via T3 Code | Quotas implemented |
 | Models (`agent_lab.models`) | Validated data types shared by every layer | Implemented |
@@ -472,6 +473,10 @@ uv run --locked pytest
 pushes to `main`. Tests replace provider CLIs with mocks, so neither CI nor local
 runs need Claude, Codex, T3 or any credentials. If you change dependencies, run
 `uv lock` and commit `uv.lock`, or the checks fail.
+
+A second CI job builds the [evaluation image](#automated-evaluation) and runs
+`tests/test_evaluation_docker.py` in real containers. These tests are skipped
+locally unless `AGENT_LAB_EVAL_IMAGE` is set to the image ID.
 
 ## Repository tasks
 
@@ -543,3 +548,102 @@ containing Python, pytest and all project dependencies. The container sees the
 entire committed project with edits, excluding Git metadata, mounted read-only.
 It has no network and shares the task deadline. Failed or unavailable configured
 tests block branch creation. Without an image, only static checks run.
+
+## Automated evaluation
+
+Agent Lab can run tests, linting, formatting and type checks on completed
+repository edits. Checks run in Docker containers against a copy of the base
+commit with the stored patch applied, never in your checkout.
+
+### Set up Agent Lab's own profile
+
+The built-in `agent-lab` profile runs the same commands as CI. Start Docker,
+register the repository with [repo add](#repository-tasks), then run:
+
+```bash
+docker build -f docker/evaluation.Dockerfile -t agent-lab-evaluation .
+uv run agent-lab eval configure agent-lab --profile agent-lab \
+  --image "$(docker image inspect --format '{{.Id}}' agent-lab-evaluation)"
+```
+
+Restart the dashboard. It then evaluates each edit you approve once the edit
+completes. Rebuild the image and configure it again when `uv.lock` changes.
+Configure it again too if you remove and re-add the repository.
+
+```bash
+uv run agent-lab eval run REQUEST_ID          # Run the checks now
+uv run agent-lab eval show REQUEST_ID --json  # Read the latest result
+uv run agent-lab eval disable agent-lab       # Stop evaluating edits
+```
+
+`run` and `show` exit with status 0 only if the evaluation passed. Results also
+appear on the dashboard, in the `repo branch` prompt and through the read-only
+`get_evaluation` MCP tool. Edits finished before the dashboard started, or while
+it was stopped, need `eval run`. A patch can only be evaluated while the
+repository is still at its base commit.
+
+### Results
+
+| Overall status | Meaning |
+| --- | --- |
+| `passed` | Every required check passed |
+| `failed` | A required check failed |
+| `timed_out` | A required check ran out of time, and none failed |
+| `incomplete` | A required check was skipped or unavailable |
+| `stale` | The patch, base commit, repository, profile or image has changed |
+| `not_evaluated` | A profile is configured, but no evaluation has run |
+| `not_configured` | The repository has no profile |
+
+Each check is `passed`, `failed`, `skipped`, `unavailable` or `timed_out`, with
+its exit code, duration and the end of its output. Optional checks are reported
+but do not affect the overall status. Each result stores the task and request
+IDs, base commit, image, and SHA-256 hashes of the patch and profile.
+
+### Your own profiles
+
+Pass a TOML file with `--file` instead of `--profile`:
+
+```toml
+name = "my-project"
+timeout = 600                # Seconds for the whole evaluation, up to 1800
+required = ["tests", "lint"] # tests, lint, format or types
+
+[[checks]]
+name = "Unit tests"
+kind = "tests"
+command = ["pytest", "-q"]
+timeout = 300                # Up to 900
+
+[[checks]]
+name = "Lint"
+kind = "lint"
+command = ["ruff", "check", "."]
+timeout = 60
+```
+
+| Kind | Allowed commands, optionally after `uv run` |
+| --- | --- |
+| `tests` | `pytest`, `python -m pytest`, `python -m unittest` |
+| `lint` | `ruff check` |
+| `format` | `ruff format --check`, `black --check` |
+| `types` | `mypy`, `pyright` |
+
+Commands run without a shell. Absolute paths, `..` and options that skip or
+weaken a check, such as `--exit-zero`, are refused. The image must contain the
+tools and dependencies, as containers have no network. `/tmp` is the only
+writable location. Set `executable_tmp = true` if tests run programs from it.
+
+### Security and limits
+
+- Only the `eval` command configures profiles. The profile is stored outside the
+  repository, and MCP clients cannot change it or start an evaluation.
+- Each check gets a new container with no network, a read-only filesystem, no
+  capabilities, an unprivileged user, 1 GB of memory, one CPU and 128 processes.
+  Containers share the host's Docker kernel, so they are not a perfect boundary.
+- A check that prints over 5 MB is stopped. Only the last 2,000 characters are kept.
+  Treat that text as untrusted.
+- **A pass is evidence, not proof.** Edited code runs inside the test process and
+  could fake a passing result. Results list changed tests and check settings, which
+  can also weaken a check. Always review the patch.
+- Evaluation never approves, retries, branches or merges. `repo branch` shows the
+  result but still asks you to decide, even if the evaluation failed.

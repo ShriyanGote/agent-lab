@@ -96,6 +96,27 @@ async function decide(item,action,card){
 // Requests made before split scopes have one path list for both.
 const writable=scope=>scope.mode==='edit'?scope.write_paths||scope.paths:[];
 const date=t=>new Date(t*1000).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'});
+const labels={passed:'Passed',failed:'Failed',timed_out:'Timed out',incomplete:'Incomplete',stale:'Out of date',skipped:'Skipped',unavailable:'Unavailable',not_evaluated:'Not evaluated yet'};
+function evaluationCard(item){
+  const result=item.evaluation,box=el('div','','scope evaluation');
+  box.append(el('b','Checks · '+(labels[result.status]||result.status)));
+  if(result.stale_reason)box.append(el('p',result.stale_reason,'meta'));
+  for(const check of result.checks)box.append(el('code',check.name+(check.required?'':' (optional)')+' · '+(labels[check.status]||check.status)+(check.exit_code===null?'':' · exit '+check.exit_code)+' · '+check.duration+'s'));
+  if(result.affects_checks?.length)box.append(el('p','This patch changes tests or check settings: '+result.affects_checks.join(', '),'meta'));
+  if(result.checks.length){
+    const show=el('button','View check details'),area=el('div','');
+    show.onclick=async()=>{
+      if(area.childElementCount){area.replaceChildren();show.textContent='View check details';return}
+      try{
+        const data=await request('/evaluations/'+item.id);
+        for(const check of data.checks)area.append(el('p',check.name,'meta'),el('pre',check.summary||'No output'));
+        show.textContent='Hide check details';
+      }catch(error){area.append(el('p',error.message,'meta'))}
+    };
+    box.append(el('p',''),show,area);
+  }
+  return box;
+}
 function card(item){
   const active=item.state==='waiting',box=el('article',''),row=el('div','','row');
   row.append(el('b',item.provider),el('span',item.state,'tag'+(active?'':' past')));
@@ -149,6 +170,7 @@ function card(item){
       };
       box.append(el('p',''),show,area);
     }
+    if(item.evaluation&&item.evaluation.status!=='not_configured')box.append(el('p',''),evaluationCard(item));
     if(item.note)box.append(el('p',item.note,'meta'));
   }
   return box;
