@@ -459,6 +459,20 @@ uv run ruff check .      # Lint
 uv run ruff format .     # Format
 ```
 
+Before opening a pull request, run the same checks as CI:
+
+```bash
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked pytest
+```
+
+[GitHub Actions](.github/workflows/ci.yml) runs these on pull requests and
+pushes to `main`. Tests replace provider CLIs with mocks, so neither CI nor local
+runs need Claude, Codex, T3 or any credentials. If you change dependencies, run
+`uv lock` and commit `uv.lock`, or the checks fail.
+
 ## Repository tasks
 
 Restart the dashboard and T3 after upgrading. Register only trusted local Git
